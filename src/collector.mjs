@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,18 +20,268 @@ const MAX_SHOW_CONCURRENCY = 4
 const MAX_CHAT_CONCURRENCY = 4
 export const COLLECT_BUDGET_MS = 10000
 
-export function resolveOrcaCli(env = process.env) {
-  const home = env.HOME || os.homedir()
-  const candidates = []
-  if (env.ORCA_CLI_COMMAND) candidates.push(env.ORCA_CLI_COMMAND)
-  if (env.ORCA_CLI_BIN_DIR) candidates.push(path.join(env.ORCA_CLI_BIN_DIR, 'orca'))
-  candidates.push(path.join(home, '.config/orca/cli/bin/orca'), path.join(home, '.local/bin/orca'))
-  for (const candidate of candidates) {
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      return candidate
-    } catch {
-      // try the next candidate
+const STRIPPED_CHILD_ENV_KEYS = new Set([
+  'ELECTRON_RUN_AS_NODE',
+  'NODE_OPTIONS',
+  'NODE_REPL_EXTERNAL_MODULE',
+  'BUN_OPTIONS',
+  'BUN_INSPECT',
+  'BUN_INSPECT_CONNECT_TO'
+])
+
+const WINDOWS_CLI_NAMES = ['orca.cmd', 'orca.exe', 'orca.bat', 'orca']
+const POSIX_CLI_NAMES = ['orca']
+const CMD_META_CHARS = /([()\][%!^"`<>&|;, *?])/g
+
+export function sanitizeChildEnv(env = process.env) {
+  const clean = {}
+  if (!env || typeof env !== 'object') return clean
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    if (STRIPPED_CHILD_ENV_KEYS.has(String(key).toUpperCase())) continue
+    clean[key] = value
+  }
+  return clean
+}
+
+function stripQuotes(value) {
+  const text = String(value ?? '').trim()
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) return text.slice(1, -1)
+  return text
+}
+
+function getEnvValue(env, name, caseInsensitive = false) {
+  if (!env || typeof env !== 'object') return ''
+  if (Object.prototype.hasOwnProperty.call(env, name) && env[name] !== undefined && env[name] !== null) {
+    return String(env[name])
+  }
+  if (caseInsensitive) {
+    const lower = String(name).toLowerCase()
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === lower && env[key] !== undefined && env[key] !== null) {
+        return String(env[key])
+      }
+    }
+  }
+  return ''
+}
+
+function escapeCmdCommand(value) {
+  return String(value).replace(CMD_META_CHARS, '^$1')
+}
+
+function escapeCmdArgument(value) {
+  let arg = String(value)
+  arg = arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"')
+  arg = arg.replace(/(?=(\\+?)?)\1$/, '$1$1')
+  arg = `"${arg}"`
+  arg = arg.replace(CMD_META_CHARS, '^$1')
+  return arg
+}
+
+export function buildCliInvocation(cli, args = [], options = {}) {
+  const platform = options.platform || process.platform
+  const env = options.env || process.env
+  const list = Array.isArray(args) ? args.map((arg) => String(arg)) : []
+  const command = String(cli ?? '')
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(command)) {
+    const normalized = path.win32.normalize(command)
+    const commandLine = [escapeCmdCommand(normalized), ...list.map((arg) => escapeCmdArgument(arg))].join(' ')
+    const comspec = stripQuotes(getEnvValue(env, 'ComSpec', true)) || 'cmd.exe'
+    return {
+      command: comspec,
+      args: ['/d', '/s', '/c', `"${commandLine}"`],
+      options: { windowsVerbatimArguments: true }
+    }
+  }
+  return { command, args: list, options: {} }
+}
+
+function pathApiFor(platform) {
+  return platform === 'win32' ? path.win32 : path
+}
+
+function makeCandidateChecker(options, platform) {
+  const fsImpl = options.fs || fs
+  if (typeof options.isExecutable === 'function') return options.isExecutable
+  if (typeof options.existsSync === 'function') return options.existsSync
+  const accessSync =
+    fsImpl && typeof fsImpl.accessSync === 'function' ? fsImpl.accessSync.bind(fsImpl) : null
+  const constants =
+    (fsImpl && fsImpl.constants) || (options.constants) || fs.constants || {}
+  if (accessSync) {
+    const mode =
+      platform === 'win32' ? (constants.F_OK === undefined ? 0 : constants.F_OK) : (constants.X_OK === undefined ? 0 : constants.X_OK)
+    return (candidate) => {
+      try {
+        accessSync(candidate, mode)
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+  if (fsImpl && typeof fsImpl.existsSync === 'function') {
+    return (candidate) => Boolean(fsImpl.existsSync(candidate))
+  }
+  return () => false
+}
+
+function isOrcaDesktopExecutable(candidate, env, isWindows, pathImpl) {
+  if (!isWindows) return false
+  const normalized = pathImpl.normalize(String(candidate)).toLowerCase()
+  if (!normalized.endsWith('orca.exe')) return false
+  const parent = pathImpl.dirname(normalized)
+  const parentName = pathImpl.basename(parent).toLowerCase()
+  const grandName = pathImpl.basename(pathImpl.dirname(parent)).toLowerCase()
+  if (
+    parentName === 'orca' &&
+    (grandName === 'programs' ||
+      grandName === 'program files' ||
+      grandName === 'program files (x86)')
+  ) {
+    return true
+  }
+  const localAppData = stripQuotes(getEnvValue(env, 'LOCALAPPDATA', true)).toLowerCase()
+  if (localAppData) {
+    const desktopRoot = pathImpl.join(localAppData, 'Programs', 'orca').toLowerCase()
+    if (parent === pathImpl.normalize(desktopRoot).toLowerCase()) return true
+  }
+  return false
+}
+
+function splitPathList(value, platform) {
+  const separator = platform === 'win32' ? ';' : ':'
+  return String(value || '')
+    .split(separator)
+    .map((entry) => stripQuotes(entry))
+    .filter(Boolean)
+}
+
+function normalizeWhereResult(result) {
+  if (Array.isArray(result)) return result.map((line) => String(line ?? '').trim()).filter(Boolean)
+  return String(result ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+function defaultWhereSync(command) {
+  if (process.platform !== 'win32') return []
+  try {
+    const output = execFileSync('where.exe', [command], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 2000,
+      maxBuffer: 1024 * 1024
+    })
+    return normalizeWhereResult(output)
+  } catch {
+    return []
+  }
+}
+
+export function resolveOrcaCli(env = process.env, options = {}) {
+  const platform = options.platform || process.platform
+  const isWindows = platform === 'win32'
+  const pathImpl = pathApiFor(platform)
+  const exists = makeCandidateChecker(options, platform)
+  const names = isWindows ? WINDOWS_CLI_NAMES : POSIX_CLI_NAMES
+  const desktopCandidates = []
+  const tryCandidate = (rawCandidate) => {
+    const candidate = stripQuotes(rawCandidate)
+    if (!candidate) return null
+    if (isOrcaDesktopExecutable(candidate, env, isWindows, pathImpl)) {
+      if (!desktopCandidates.includes(candidate)) desktopCandidates.push(candidate)
+      return null
+    }
+    return exists(candidate) ? candidate : null
+  }
+
+  const commandValue = stripQuotes(getEnvValue(env, 'ORCA_CLI_COMMAND', isWindows))
+  if (commandValue) {
+    const variants =
+      isWindows && !pathImpl.extname(commandValue)
+        ? [commandValue, `${commandValue}.cmd`, `${commandValue}.exe`, `${commandValue}.bat`]
+        : [commandValue]
+    for (const variant of variants) {
+      const found = tryCandidate(variant)
+      if (found) return found
+    }
+  }
+
+  const directories = []
+  const addDirectory = (dir) => {
+    const cleaned = stripQuotes(dir)
+    if (cleaned && !directories.includes(cleaned)) directories.push(cleaned)
+  }
+  const binDir = stripQuotes(getEnvValue(env, 'ORCA_CLI_BIN_DIR', isWindows))
+  if (binDir) addDirectory(binDir)
+  for (const key of ['ORCA_USER_DATA_PATH', 'ORCA_USER_DATA']) {
+    const dataDir = stripQuotes(getEnvValue(env, key, isWindows))
+    if (dataDir) addDirectory(pathImpl.join(dataDir, 'cli', 'bin'))
+  }
+  if (isWindows) {
+    const appData = stripQuotes(getEnvValue(env, 'APPDATA', true))
+    const localAppData = stripQuotes(getEnvValue(env, 'LOCALAPPDATA', true))
+    const userProfile =
+      stripQuotes(getEnvValue(env, 'USERPROFILE', true)) ||
+      stripQuotes(getEnvValue(env, 'HOME', true)) ||
+      stripQuotes(options.homedir || '') ||
+      os.homedir()
+    if (appData) addDirectory(pathImpl.join(appData, 'orca', 'cli', 'bin'))
+    if (localAppData) {
+      addDirectory(pathImpl.join(localAppData, 'orca', 'cli', 'bin'))
+      addDirectory(pathImpl.join(localAppData, 'Programs', 'orca', 'cli', 'bin'))
+    }
+    if (userProfile) {
+      addDirectory(pathImpl.join(userProfile, '.config', 'orca', 'cli', 'bin'))
+      addDirectory(pathImpl.join(userProfile, 'AppData', 'Roaming', 'orca', 'cli', 'bin'))
+      addDirectory(pathImpl.join(userProfile, 'AppData', 'Local', 'orca', 'cli', 'bin'))
+    }
+  } else {
+    const home =
+      stripQuotes(getEnvValue(env, 'HOME')) ||
+      stripQuotes(options.homedir || '') ||
+      os.homedir()
+    if (home) {
+      addDirectory(pathImpl.join(home, '.config', 'orca', 'cli', 'bin'))
+      addDirectory(pathImpl.join(home, '.local', 'bin'))
+    }
+  }
+  for (const dir of directories) {
+    for (const name of names) {
+      const found = tryCandidate(pathImpl.join(dir, name))
+      if (found) return found
+    }
+  }
+
+  if (isWindows) {
+    const pathValue = getEnvValue(env, 'PATH', true)
+    for (const dir of splitPathList(pathValue, platform)) {
+      for (const name of names) {
+        const found = tryCandidate(pathImpl.join(dir, name))
+        if (found) return found
+      }
+    }
+    const whereSync =
+      options.whereSync || (process.platform === 'win32' ? defaultWhereSync : null)
+    if (typeof whereSync === 'function') {
+      let result = []
+      try {
+        result = whereSync('orca', env || {})
+      } catch {
+        result = []
+      }
+      for (const line of normalizeWhereResult(result)) {
+        const found = tryCandidate(line)
+        if (found) return found
+      }
+    }
+    if (desktopCandidates.length > 0) {
+      throw new Error(
+        `未找到可用的 Orca CLI，检测到 Orca Desktop Electron 程序（${clip(desktopCandidates[0], 120)}）不能直接作为 CLI；请设置 ORCA_CLI_COMMAND 或 ORCA_CLI_BIN_DIR`
+      )
     }
   }
   return 'orca'
@@ -125,12 +375,30 @@ function callWithTimeout(run, args, timeoutMs) {
   })
 }
 
-export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } = {}) {
+export function runOrcaJson(
+  args,
+  {
+    cli = resolveOrcaCli(),
+    timeoutMs = 8000,
+    env = process.env,
+    platform = process.platform,
+    execFileImpl = execFile
+  } = {}
+) {
+  const childEnv = sanitizeChildEnv(env)
+  const invocation = buildCliInvocation(cli, args, { platform, env: childEnv })
   return new Promise((resolve, reject) => {
-    execFile(
-      cli,
-      args,
-      { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
+    execFileImpl(
+      invocation.command,
+      invocation.args,
+      {
+        timeout: timeoutMs,
+        maxBuffer: 16 * 1024 * 1024,
+        encoding: 'utf8',
+        windowsHide: true,
+        env: childEnv,
+        ...invocation.options
+      },
       (error, stdout, stderr) => {
         if (error) {
           if (error.killed === true || error.code === 'ETIMEDOUT') {

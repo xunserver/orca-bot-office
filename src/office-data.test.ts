@@ -1,4 +1,5 @@
 // @ts-nocheck -- the runtime modules are plain ESM; these tests run through `orca plugin test`.
+import path from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
   buildErrorSnapshot,
@@ -13,7 +14,14 @@ import {
   normalizeAgentState,
   summarizeChats
 } from './office-data.mjs'
-import { collectSnapshot, parseCliJson, resolveOrcaCli, runOrcaJson } from './collector.mjs'
+import {
+  buildCliInvocation,
+  collectSnapshot,
+  parseCliJson,
+  resolveOrcaCli,
+  runOrcaJson,
+  sanitizeChildEnv
+} from './collector.mjs'
 import { createOfficeSnapshotHandler, default as activate } from './worker.mjs'
 
 const IDS = {
@@ -1970,4 +1978,263 @@ test('runOrcaJson surfaces stdout error JSON, fallback stderr and explicit timeo
   assert.match(timeoutError.message, /超时/)
   assert.equal(timeoutError.message.includes('Command failed'), false)
   assert.equal(timeoutError.message.includes(process.execPath), false)
+})
+
+test('sanitizeChildEnv removes interpreter-altering variables case-insensitively without mutating input', () => {
+  const input = {
+    PATH: '/usr/bin',
+    ELECTRON_RUN_AS_NODE: '1',
+    electron_run_as_node: '2',
+    NODE_OPTIONS: '--require evil.js',
+    Node_Options: '--inspect',
+    NODE_REPL_EXTERNAL_MODULE: 'evil',
+    BUN_OPTIONS: '--preload evil',
+    BUN_INSPECT: 'ws://x',
+    BUN_INSPECT_CONNECT_TO: 'ws://y',
+    ORCA_KEEP: 'yes'
+  }
+  const clean = sanitizeChildEnv(input)
+  const stripped = [
+    'ELECTRON_RUN_AS_NODE',
+    'NODE_OPTIONS',
+    'NODE_REPL_EXTERNAL_MODULE',
+    'BUN_OPTIONS',
+    'BUN_INSPECT',
+    'BUN_INSPECT_CONNECT_TO'
+  ]
+  for (const key of Object.keys(clean)) {
+    assert.equal(stripped.includes(key.toUpperCase()), false, `should strip ${key}`)
+  }
+  assert.equal(clean.PATH, '/usr/bin')
+  assert.equal(clean.ORCA_KEEP, 'yes')
+  assert.equal(input.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(input.NODE_OPTIONS, '--require evil.js')
+})
+
+test('resolveOrcaCli selects Windows CLI wrappers, honors common directories, PATH and where.exe', () => {
+  const makeFs = (paths) => {
+    const allowed = new Set(paths)
+    return {
+      accessSync(candidate) {
+        if (!allowed.has(candidate)) {
+          const error = new Error(`ENOENT: ${candidate}`)
+          error.code = 'ENOENT'
+          throw error
+        }
+      }
+    }
+  }
+  const winJoin = (...parts) => path.win32.join(...parts)
+  const baseEnv = {
+    APPDATA: 'C:\\Users\\u\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local',
+    USERPROFILE: 'C:\\Users\\u'
+  }
+
+  const customCommand = 'D:\\Custom Tools\\orca.cmd'
+  const otherCommand = winJoin(baseEnv.ORCA_CLI_BIN_DIR || 'C:\\Other', 'orca.cmd')
+  assert.equal(
+    resolveOrcaCli(
+      {
+        ...baseEnv,
+        ORCA_CLI_COMMAND: `"${customCommand}"`,
+        ORCA_CLI_BIN_DIR: 'C:\\Other'
+      },
+      { platform: 'win32', fs: makeFs([customCommand, otherCommand]) }
+    ),
+    customCommand
+  )
+
+  const binDir = winJoin(baseEnv.APPDATA, 'orca', 'cli', 'bin')
+  const binCmd = winJoin(binDir, 'orca.cmd')
+  assert.equal(
+    resolveOrcaCli(
+      { ...baseEnv, ORCA_CLI_BIN_DIR: binDir },
+      { platform: 'win32', fs: makeFs([binCmd]) }
+    ),
+    binCmd
+  )
+
+  const appDataCmd = winJoin(baseEnv.APPDATA, 'orca', 'cli', 'bin', 'orca.cmd')
+  assert.equal(
+    resolveOrcaCli(baseEnv, { platform: 'win32', fs: makeFs([appDataCmd]) }),
+    appDataCmd
+  )
+
+  const localDataExe = winJoin(baseEnv.LOCALAPPDATA, 'orca', 'cli', 'bin', 'orca.exe')
+  assert.equal(
+    resolveOrcaCli(baseEnv, { platform: 'win32', fs: makeFs([localDataExe]) }),
+    localDataExe
+  )
+
+  const localConfigCmd = winJoin(baseEnv.USERPROFILE, '.config', 'orca', 'cli', 'bin', 'orca.cmd')
+  assert.equal(
+    resolveOrcaCli(
+      { USERPROFILE: baseEnv.USERPROFILE, APPDATA: 'C:\\Missing', LOCALAPPDATA: 'C:\\Missing' },
+      { platform: 'win32', fs: makeFs([localConfigCmd]) }
+    ),
+    localConfigCmd
+  )
+
+  const desktopExe = winJoin(baseEnv.LOCALAPPDATA, 'Programs', 'orca', 'orca.exe')
+  const pathCliCmd = 'C:\\Tools\\orca\\orca.cmd'
+  const pathEnv = {
+    LOCALAPPDATA: baseEnv.LOCALAPPDATA,
+    USERPROFILE: baseEnv.USERPROFILE,
+    Path: `${winJoin(baseEnv.LOCALAPPDATA, 'Programs', 'orca')};C:\\Tools\\orca`
+  }
+  assert.equal(
+    resolveOrcaCli(pathEnv, { platform: 'win32', fs: makeFs([desktopExe, pathCliCmd]) }),
+    pathCliCmd
+  )
+
+  const onlyDesktopEnv = {
+    LOCALAPPDATA: baseEnv.LOCALAPPDATA,
+    USERPROFILE: baseEnv.USERPROFILE,
+    Path: winJoin(baseEnv.LOCALAPPDATA, 'Programs', 'orca')
+  }
+  let desktopError = null
+  try {
+    resolveOrcaCli(onlyDesktopEnv, { platform: 'win32', fs: makeFs([desktopExe]) })
+  } catch (error) {
+    desktopError = error
+  }
+  assert.ok(desktopError)
+  assert.match(desktopError.message, /Electron/)
+  assert.match(desktopError.message, /ORCA_CLI_COMMAND/)
+
+  const whereCliCmd = 'C:\\WhereOnly\\orca.cmd'
+  const whereCalls = []
+  assert.equal(
+    resolveOrcaCli(
+      { ...baseEnv, APPDATA: 'C:\\None', LOCALAPPDATA: 'C:\\None', USERPROFILE: 'C:\\None' },
+      {
+        platform: 'win32',
+        fs: makeFs([whereCliCmd]),
+        whereSync(command) {
+          whereCalls.push(command)
+          return [whereCliCmd]
+        }
+      }
+    ),
+    whereCliCmd
+  )
+  assert.deepEqual(whereCalls, ['orca'])
+})
+
+test('buildCliInvocation wraps Windows .cmd/.bat through cmd.exe with escaped arguments', () => {
+  const cli = 'C:\\Program Files\\orca\\cli\\bin\\orca.cmd'
+  const env = { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }
+  const invocation = buildCliInvocation(
+    cli,
+    ['bot', 'chats', '--bot', '像素 办公室 & 项目', '--all', '--json'],
+    { platform: 'win32', env }
+  )
+  assert.equal(invocation.command, env.ComSpec)
+  assert.deepEqual(invocation.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.equal(invocation.options.windowsVerbatimArguments, true)
+  const commandLine = invocation.args[3]
+  assert.equal(commandLine.startsWith('"') && commandLine.endsWith('"'), true)
+  assert.equal(commandLine.includes('C:\\Program^ Files\\orca\\cli\\bin\\orca.cmd'), true)
+  assert.equal(commandLine.includes('^&'), true)
+  assert.equal(commandLine.includes('像素^ 办公室^ ^&^ 项目'), true)
+  assert.equal(commandLine.includes('--json'), true)
+
+  const batInvocation = buildCliInvocation('C:\\orca\\orca.bat', [], {
+    platform: 'win32',
+    env: {}
+  })
+  assert.equal(batInvocation.command, 'cmd.exe')
+  assert.equal(batInvocation.options.windowsVerbatimArguments, true)
+
+  const exeInvocation = buildCliInvocation('C:\\orca\\orca.exe', ['bot', 'list', '--json'], {
+    platform: 'win32',
+    env
+  })
+  assert.equal(exeInvocation.command, 'C:\\orca\\orca.exe')
+  assert.deepEqual(exeInvocation.args, ['bot', 'list', '--json'])
+  assert.deepEqual(exeInvocation.options, {})
+})
+
+test('runOrcaJson clears interpreter env for cmd.exe wrappers and direct executables', async () => {
+  const forbidden = [
+    'ELECTRON_RUN_AS_NODE',
+    'NODE_OPTIONS',
+    'NODE_REPL_EXTERNAL_MODULE',
+    'BUN_OPTIONS'
+  ]
+  const baseEnv = {
+    ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+    ELECTRON_RUN_AS_NODE: '1',
+    NODE_OPTIONS: '--require evil.js',
+    NODE_REPL_EXTERNAL_MODULE: 'evil',
+    BUN_OPTIONS: '--preload evil',
+    ORCA_KEEP: 'yes',
+    Path: 'C:\\Windows'
+  }
+  let captured = null
+  const fakeExec = (command, args, options, callback) => {
+    captured = { command, args, options }
+    callback(null, JSON.stringify({ ok: true, result: { ok: true } }), '')
+  }
+  const cmdResult = await runOrcaJson(
+    ['bot', 'chats', '--bot', '像素 办公室 & 项目', '--all', '--json'],
+    {
+      cli: 'C:\\Program Files\\orca\\cli\\bin\\orca.cmd',
+      timeoutMs: 1234,
+      platform: 'win32',
+      env: baseEnv,
+      execFileImpl: fakeExec
+    }
+  )
+  assert.deepEqual(cmdResult, { ok: true })
+  assert.equal(captured.command, baseEnv.ComSpec)
+  assert.deepEqual(captured.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.equal(captured.options.windowsVerbatimArguments, true)
+  assert.equal(captured.options.timeout, 1234)
+  assert.equal(captured.options.env.ORCA_KEEP, 'yes')
+  for (const key of Object.keys(captured.options.env)) {
+    assert.equal(forbidden.includes(key.toUpperCase()), false, `child env still has ${key}`)
+  }
+  assert.equal(captured.args[3].includes('^&'), true)
+
+  captured = null
+  const exeCli = 'C:\\Users\\u\\AppData\\Roaming\\orca\\cli\\bin\\orca.exe'
+  const exeResult = await runOrcaJson(['bot', 'list', '--json'], {
+    cli: exeCli,
+    platform: 'win32',
+    env: baseEnv,
+    execFileImpl: fakeExec
+  })
+  assert.deepEqual(exeResult, { ok: true })
+  assert.equal(captured.command, exeCli)
+  assert.deepEqual(captured.args, ['bot', 'list', '--json'])
+  assert.equal(captured.options.windowsVerbatimArguments, undefined)
+  for (const key of Object.keys(captured.options.env)) {
+    assert.equal(forbidden.includes(key.toUpperCase()), false, `child env still has ${key}`)
+  }
+
+  const realChild = await runOrcaJson(
+    [
+      '-e',
+      'process.stdout.write(JSON.stringify({e:process.env.ELECTRON_RUN_AS_NODE??null,n:process.env.NODE_OPTIONS??null,r:process.env.NODE_REPL_EXTERNAL_MODULE??null,b:process.env.BUN_OPTIONS??null,k:process.env.ORCA_TEST_KEEP??null}))'
+    ],
+    {
+      cli: process.execPath,
+      timeoutMs: 2000,
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        NODE_OPTIONS: '--no-warnings',
+        NODE_REPL_EXTERNAL_MODULE: 'evil',
+        BUN_OPTIONS: '--preload evil',
+        ORCA_TEST_KEEP: 'keep'
+      }
+    }
+  )
+  assert.equal(realChild.e, null)
+  assert.equal(realChild.n, null)
+  assert.equal(realChild.r, null)
+  assert.equal(realChild.b, null)
+  assert.equal(realChild.k, 'keep')
 })
