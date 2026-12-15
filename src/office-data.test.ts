@@ -1450,6 +1450,98 @@ test('handles more than ten project managers without dropping chats', async () =
   assert.ok(snapshot.projects.every((project) => project.projectId && project.totalWorkers === 0))
 })
 
+test('enforces the 50 bot chat limit boundary and marks overflow managers unknown', async () => {
+  const makeRun = (botCount) => {
+    const chatCalls = []
+    const bots = Array.from({ length: botCount }, (_, index) => ({
+      id: `bot-${index}`,
+      name: `p${index} 项目经理`,
+      agent: 'claude',
+      paused: false,
+      specialty: `负责 project-${index} 的交付。`
+    }))
+    const run = async (args) => {
+      const key = args.join(' ')
+      if (key === 'bot list --json') return { bots, unreachable: [] }
+      if (key === 'project list --json') return { projects: [] }
+      if (key === 'agent list --json') return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      if (key === 'worktree ps --json') return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      if (key === 'orchestration worker-list --full --json') {
+        return { workers: [], scope: { source: 'all' }, page: { total: 0, hasMore: false, nextCursor: null } }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats') {
+        const name = args[args.indexOf('--bot') + 1]
+        chatCalls.push(name)
+        const match = /^p(\d+)/.exec(name)
+        const index = match ? Number(match[1]) : 0
+        return {
+          bot: name,
+          chats: [
+            {
+              id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+              title: 'Home',
+              closed: false,
+              lastActivityAt: 100
+            }
+          ]
+        }
+      }
+      throw new Error(`unexpected orca args: ${key}`)
+    }
+    return { run, chatCalls }
+  }
+
+  const atLimit = makeRun(50)
+  const live = await collectSnapshot({ mode: 'auto', now: () => 1000, run: atLimit.run })
+  assert.equal(live.source, 'live')
+  assert.equal(live.projects.length, 50)
+  assert.equal(atLimit.chatCalls.length, 50)
+  assert.ok(live.projects.every((project) => project.totalWorkers === 0))
+  assert.ok(!live.notes.some((note) => note.includes('超过 50')))
+
+  const over = makeRun(51)
+  const truncated = await collectSnapshot({ mode: 'auto', now: () => 1000, run: over.run })
+  assert.equal(truncated.source, 'partial')
+  assert.equal(truncated.projects.length, 51)
+  assert.equal(over.chatCalls.length, 50)
+  assert.ok(truncated.notes.some((note) => note.includes('超过 50')))
+  const last = truncated.projects[50]
+  assert.equal(last.totalWorkers, null)
+  assert.equal(last.counts, null)
+  assert.equal(last.countsError, 'chats 不可用')
+  assert.equal(truncated.totals.workers, null)
+})
+
+test('stops worker-list pagination at the 20 page limit and marks counts unknown', async () => {
+  let workerListCalls = 0
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: worktreesFixture(), truncated: false, totalCount: worktreesFixture().length, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key.startsWith('orchestration worker-list --full --json')) {
+      workerListCalls += 1
+      return {
+        workers: [],
+        scope: { source: 'all' },
+        page: { total: 0, hasMore: true, nextCursor: `cursor-${workerListCalls}` }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 1000, run })
+  assert.equal(workerListCalls, 20)
+  assert.equal(snapshot.source, 'partial')
+  assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.equal(snapshot.totals.workers, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('超过 20 页上限')))
+})
+
 test('keeps separate rooms for multiple managers mapped to the same project', () => {
   const chatA = 'e1111111-1111-4111-8111-111111111111'
   const chatB = 'e2222222-2222-4222-8222-222222222222'
