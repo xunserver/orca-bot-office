@@ -42,11 +42,11 @@ orca plugin shot local.bot-office --panel office --theme light --width 1400 --ou
 orca plugin dev unload /home/xun/Project/orca-bot-office
 ```
 
-当前开发宿主是 headless 的 `orca serve`（无桌面窗口）：`orca plugin dev load` 返回 `Plugin service is not available on this runtime`，`orca plugin shot` 返回 `Showing plugin panels is only available in the Orca desktop app`。桌面加载、授权与四张实图验收由主人本机桌面 Orca 完成（见 [docs/architecture.md](docs/architecture.md) T5）。
+当前 Linux 开发宿主是 headless 的 `orca serve`（无桌面窗口）：`orca plugin dev load` 返回 `Plugin service is not available on this runtime`，`orca plugin shot` 返回 `Showing plugin panels is only available in the Orca desktop app`。桌面加载、授权与四张实图已通过配对的 Windows Orca Desktop（`--environment windows`）完成，见下方验证结果与 `shots/office-*.png`；官方 `orca plugin test` 仍需在含完整 declarative 测试资源的宿主复测。
 
 ## 数据来源与统计口径
 
-worker 进程并行调用本机 Orca CLI（优先 `ORCA_CLI_COMMAND` / `~/.config/orca/cli/bin/orca`，否则回退 `PATH` 中的 `orca`）：
+worker 进程并行调用 Orca CLI（优先 `ORCA_CLI_COMMAND` / `ORCA_CLI_BIN_DIR` / `~/.config/orca/cli/bin/orca` / PATH 中的 `orca`）。Windows 上若没有独立 CLI，会使用 Orca Desktop 安装目录内置的 `resources/orcad-template/out/cli/index.js`（以 `ELECTRON_RUN_AS_NODE=1` 运行，并清洗 `NODE_OPTIONS` 等子进程环境变量）。当宿主通过配对 Orca Server 连接（`bot list` 的 bot 带 `.server`）时，后续查询自动加 `--environment <server>` 跟随该环境；也可用 `ORCA_BOT_OFFICE_ENVIRONMENT` 显式指定：
 
 | 命令 | 用途 |
 | --- | --- |
@@ -59,14 +59,13 @@ worker 进程并行调用本机 Orca CLI（优先 `ORCA_CLI_COMMAND` / `~/.confi
 
 统计与归属规则：
 
-- 只统计**当前宿主、直接归属项目经理、在途**的 worker；跨宿主、总经理直属、助理与已结束派发不计入项目经理团队人数。
+- 默认只统计当前目标宿主（有配对远端时自动跟随该远端环境）；跨宿主、总经理直属、助理与已结束派发不计入项目经理团队人数。
 - 直接归属链：worker 资源 → `worktree ps` 的 `agents[].parentPaneKey` → `orca bot chats` 的 chat id；不靠项目别名或路径文本猜测。无法确认归属的 worker 进入 `unattributed`，不分配给任何房间或总经理专项工位。
 - worker 在同一项目中先按派发身份去重，再按已核实身份合并；状态未知但在岗确认的人员仍计人数并标 `unknown`。
 - 来源分为 `live` / `partial` / `sample` / `error`：真实空数据保持空态；部分读取失败只展示可确认信息并标出未知；关键数据读取失败显示错误与原因，不自动回退示例。
 
 限制：
 
-- 数据仅限当前这台 Orca 宿主；远端 paired host 不在画面内。
 - 画面不展示单个 worker 的完整标题文本（仅以状态、动画和气泡区分）；项目经理/总经理会展示名称与工位名牌。
 - 内置字体为方舟像素字体 12px 简体中文子集，覆盖常用汉字；极生僻字可能依赖宿主系统字体回退。
 
@@ -92,23 +91,24 @@ node scripts/preview-shot.mjs --mode live --theme dark --width 900 --height 720 
 node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720 --out /tmp/office-live-light-900x720.png
 ```
 
-`shots/` 中现有 `bot-office-*.png` 为早期实现（`193ab2d`）的预览图，仅作历史参考；最终验收实图（`shots/office-all-{light,dark}.png` 与 `shots/office-narrow-{light,dark}.png`）待在主人本机桌面 Orca 按 T5 步骤生成。T5 桌面阻塞：当前 headless 宿主无法执行桌面加载/打开/截图，官方 `orca plugin test` 也因缺 declarative 测试资源待本机补齐后复测。
+`shots/office-all-light.png`、`shots/office-all-dark.png`（1400 宽浅/深全景）与 `shots/office-narrow-light.png`、`shots/office-narrow-dark.png`（900 宽浅/深）由配对的 Windows Orca Desktop 通过 `orca plugin shot xunserver.bot-office --environment windows --panel office` 在最小化窗口下生成（2026-12-15，候选提交 `1e89243`，`themeApplied: true`、`settled: true`、`errors: []`）。`orca plugin shot` 的 HTML 面板不支持 `--height`，900 宽实图实际高度为 1292 CSS px（纵向可滚动覆盖末排）。`shots/bot-office-*.png` 为早期实现（`193ab2d`）的历史预览，仅作参考。
 
-## 验证结果（修复候选 `fix/review-r2`，基线 `e07cdde`）
+## 验证结果（候选 main `1e89243`）
 
-验证对象：分支 `fix/review-r2`，代码提交 `aa50b7f`（修复 UI 复验的示例加载摘要与门牌状态截断，以及 worker-show 结构异常计数与 README `worker-list --full` 命令；本 README 验证记录随后的文档提交仅更新文档，不改变代码）。环境：Linux 本机 headless `orca serve`，`orca --version` = `1.4.301`，`node --version` = `v24.21.0`，执行时间 2026-12-15 10:46 UTC。
+环境：Linux 开发宿主 headless `orca serve`（`orca 1.4.301`，Node `v24.21.0`）+ 配对的 Windows Orca Desktop（`--environment windows`，已安装插件 `xunserver.bot-office` 跟随 main 分支）。执行时间 2026-12-15。
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`pluginKey: local.bot-office`、`execution: trusted-worker`、`capabilities: []` |
-| 插件检查 | `orca plugin check . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`panels: []`、`editors: []` |
-| 官方插件测试 | `orca plugin test . --json` | 退出 1（`plugin_tests_failed`）：headless 宿主缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（`ERR_MODULE_NOT_FOUND`，非插件断言失败），待 T5 本机补齐资源后复测 |
-| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；`ok: true`，66 / 66 通过（`office-data.test.ts` 43 项 + `panel.test.ts` 23 项），0 失败 |
-| 数据层只读冒烟 | 实时 `collectSnapshot({mode:'auto'})` 对比同期 Orca 清单 | 通过：来源 `live`、`notes: []`，5 间经理室（xui 1、xunserver 0、研发平台 1、像素办公室 1、yui 0），共 3 名在途 worker；5 间均匹配到 project list 项目 ID，`helpers: 0`、`unattributed: 0`（数据随宿主状态变化） |
-| 预览渲染 | `scripts/preview-shot.mjs` 实时/示例 × 浅/深 × 1400/900×720 | 通过：输出至 `.orca/preview/r2-{live,sample}-{light,dark}-{1400,900x720}.png`；实时 1400×1414 含 5 房，示例 1400×1044 含 3 房，900×720 可纵向到达末排；核对示例加载摘要/徽标/画布文案一致、门牌两行分列等待处理/等待中/空闲/已完成/未知/总数且 6 状态与 7 房长名测试无省略截断（预览非最终桌面实图） |
-| 桌面实机 | `orca plugin dev load/open/shot` | **T5 待办/阻塞**：headless 宿主返回 `Plugin service is not available on this runtime` 与 `Showing plugin panels is only available in the Orca desktop app`；需主人本机桌面 Orca 执行加载、授权、打开并生成 `shots/office-all-{light,dark}.png` 与 `shots/office-narrow-{light,dark}.png` 四张验收实图 |
+| 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`execution: trusted-worker` |
+| 插件检查 | `orca plugin check . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []` |
+| 官方插件测试 | `orca plugin test . --json` | Linux 宿主退出 1：缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（非插件断言失败），需补齐资源的宿主复测 |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；73 / 73 通过（`office-data.test.ts` 50 项 + `panel.test.ts` 23 项），0 失败 |
+| 数据层只读冒烟 | Linux 实时 `collectSnapshot` | 通过：`source: live`、`notes: []`，5 间经理室、3 名在途 worker、`unattributed: 0` |
+| Windows 实机加载 | `orca plugin install xunserver/orca-bot-office@main --environment windows`（owner 已安装运行），`orca plugin open ... --panel office` | 通过：approval kept，面板打开并显示「实时数据」、总经理 1、项目经理 5、worker 3；本项目 worker 正确归属各经理房间，总经理办公室无本项目 worker |
+| Windows 实机截图 | `orca plugin shot xunserver.bot-office --environment windows --panel office --theme {light,dark} --width 1400/900`（最小化窗口） | 4 张通过：`themeApplied: true`、`settled: true`、`errors: []`，存于 `shots/office-*.png`；1400 宽含总经理室 + 5 间经理室（xui、xunserver、研发平台、像素办公室、yui），900 宽可纵向浏览，双主题文字无截断 |
+| Windows 配对远端数据 | 自动加 `--environment 10.0.0.42` 查询全部 CLI | 通过：bot/project/agent/worktree/worker-list/chat 数据一致，面板为实时数据无 partial 误报 |
 
-主题口径：浅色主题只切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。`shots/` 中现有 PNG 仍为早期实现的历史预览，不能替代 T5 桌面实图。
+主题口径：浅色主题切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。
 
 ## 目录结构
 
@@ -122,9 +122,9 @@ src/
   worker.mjs               worker 入口，注册 office.snapshot 请求
   collector.mjs            按契约采集当前宿主数据
   office-data.mjs          数据归一化、直接归属、去重统计、示例数据
-  office-data.test.ts      43 项数据层测试
+  office-data.test.ts      50 项数据层测试
   panel.test.ts            23 项面板与布局测试
 assets/                    Ark Pixel 字体子集与 OFL 许可证
 scripts/preview-shot.mjs   无头 Chromium 预览截图脚本（开发自检）
-shots/                     历史预览截图（最终验收实图待在桌面 Orca 生成）
+shots/                     验收实图（office-*.png）与历史预览（bot-office-*.png）
 ```
