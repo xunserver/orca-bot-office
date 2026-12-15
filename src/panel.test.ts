@@ -896,6 +896,87 @@ test('layouts cover 0, 2 and 7 offices, clip long names and stay within bounds',
   }
 })
 
+test('door sign status lines stay complete and readable at 900 and 1400 widths', () => {
+  const world = createSceneWorld()
+  const states = ['working', 'blocked', 'waiting', 'idle', 'done', 'unknown']
+  const makeRoomProject = (index, name, managerName) => {
+    const roomWorkers = states.map((state, offset) =>
+      worker(`room-${index}-${state}`, `worker ${index}-${offset}`, state)
+    )
+    return project(index, name, {
+      id: `bot:room-${index}`,
+      botId: `room-${index}`,
+      managerName,
+      workers: roomWorkers,
+      counts: countsFromWorkers(roomWorkers),
+      totalWorkers: roomWorkers.length
+    })
+  }
+  const fontPx = (op) => {
+    const match = /(\d+(?:\.\d+)?)px/.exec(op.font)
+    return match ? Number(match[1]) : 0
+  }
+  for (const width of [900, 1400]) {
+    const snapshot = makeSnapshot({
+      projects: [0, 1, 2].map((index) => makeRoomProject(index, `项目${index}`, `项目${index} 项目经理`))
+    })
+    const rendered = world.render(snapshot, 0.25, width)
+    assert.equal(rendered.layout.rooms.length, 3)
+    const textOps = rendered.ops.filter((op) => op.type === 'text')
+    const line1 = textOps.filter(
+      (op) => op.text.includes('工作1') && op.text.includes('等待处理1') && op.text.includes('等待中1')
+    )
+    const line2 = textOps.filter(
+      (op) =>
+        op.text.includes('空闲1') &&
+        op.text.includes('已完成1') &&
+        op.text.includes('未知1') &&
+        op.text.includes('共6')
+    )
+    assert.equal(line1.length, 3, `line1 count at ${width}px`)
+    assert.equal(line2.length, 3, `line2 count at ${width}px`)
+    for (const op of [...line1, ...line2]) {
+      assert.equal(op.text.includes('…'), false, `status line should not truncate: ${op.text}`)
+      assert.ok(
+        fontPx(op) >= (width <= 900 ? 8 : 12),
+        `status font ${fontPx(op)}px too small at ${width}px`
+      )
+    }
+  }
+
+  const longName = '超长项目名称用于验证窄屏多房间门牌状态不被省略截断'.repeat(2)
+  const longProjects = Array.from({ length: 7 }, (_, index) =>
+    makeRoomProject(index, `${longName}·${index}`, `长名经理${index}`)
+  )
+  const longSnapshot = makeSnapshot({ projects: longProjects })
+  const drawn = world.render(longSnapshot, 0.25, 900)
+  assert.equal(drawn.layout.rooms.length, 7)
+  assert.equal(drawn.layout.cols, 3)
+  const longTexts = drawn.ops.filter((op) => op.type === 'text')
+  const longLine1 = longTexts.filter(
+    (op) => op.text.includes('工作1') && op.text.includes('等待处理1') && op.text.includes('等待中1')
+  )
+  const longLine2 = longTexts.filter(
+    (op) =>
+      op.text.includes('空闲1') &&
+      op.text.includes('已完成1') &&
+      op.text.includes('未知1') &&
+      op.text.includes('共6')
+  )
+  assert.equal(longLine1.length, 7)
+  assert.equal(longLine2.length, 7)
+  for (const op of [...longLine1, ...longLine2]) {
+    assert.equal(op.text.includes('…'), false, `long-name status line should not truncate: ${op.text}`)
+    assert.ok(fontPx(op) >= 8)
+  }
+  for (let index = 0; index < 7; index += 1) {
+    assert.ok(
+      longTexts.some((op) => op.text.includes(`长名经理${index}`)),
+      `manager ${index} should remain readable`
+    )
+  }
+})
+
 test('theme switching updates document theme and redraws without errors', async () => {
   const h = createPanelHarness()
   assert.equal(h.document.documentElement.dataset.theme, 'dark')
@@ -1067,6 +1148,8 @@ test('manual sample switch shows sample indicator and consistent loading text du
   assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
   assert.match(h.elements['sample-notice'].textContent, /示例数据/)
   assert.match(h.elements['updated-at'].textContent, /正在读取示例数据/)
+  assert.match(summaryText(h), /正在读取示例数据/)
+  assert.equal(summaryText(h).includes('Orca 实时状态'), false)
   assert.equal(opsHaveText(h.ctx.ops, '正在读取示例数据'), true)
   assert.equal(opsHaveText(h.ctx.ops, '正在读取 Orca 实时状态'), false)
   assert.equal(h.scene.getSnapshot().mode, 'sample')
@@ -1140,13 +1223,21 @@ test('summary and room door details separate blocked and waiting and include idl
   assert.ok(blockedChip && waitingChip)
   assert.ok(blockedChip.children.some((child) => child.className === 'dot blocked'))
   assert.ok(waitingChip.children.some((child) => child.className === 'dot waiting'))
-  const detail = opsText(h.ctx.ops).find((text) => text.includes('等待处理1') && text.includes('等待中1'))
-  assert.ok(detail, 'door sign should render separate blocked/waiting details')
-  assert.match(detail, /工作1/)
-  assert.match(detail, /空闲1/)
-  assert.match(detail, /已完成1/)
-  assert.match(detail, /未知1/)
-  assert.match(detail, /共6/)
+  const detailTexts = opsText(h.ctx.ops)
+  const detailLine1 = detailTexts.find(
+    (text) => text.includes('工作1') && text.includes('等待处理1') && text.includes('等待中1')
+  )
+  const detailLine2 = detailTexts.find(
+    (text) =>
+      text.includes('空闲1') &&
+      text.includes('已完成1') &&
+      text.includes('未知1') &&
+      text.includes('共6')
+  )
+  assert.ok(detailLine1, 'door sign should render separate blocked/waiting details')
+  assert.ok(detailLine2, 'door sign should render idle/done/unknown and total details')
+  assert.equal(detailLine1.includes('…'), false)
+  assert.equal(detailLine2.includes('…'), false)
 })
 
 test('replays N to N+1 to N room changes and reordering without disturbing other teams', async () => {

@@ -214,12 +214,12 @@
     const hiddenCount =
       totalWorkers === null ? null : Math.max(0, totalWorkers - instances.length)
 
-    const windowRect = { x: x + w - 50, y: y + 31, w: 42, h: 17 }
-    const whiteboard = { x: x + 24, y: y + 32, w: 46, h: 17 }
+    const windowRect = { x: x + w - 50, y: y + 33, w: 42, h: 17 }
+    const whiteboard = { x: x + 24, y: y + 34, w: 46, h: 17 }
     const clockGap = Math.max(10, windowRect.x - (x + 70))
-    const clock = { cx: Math.round(x + 70 + clockGap / 2), cy: y + 41, r: 5 }
+    const clock = { cx: Math.round(x + 70 + clockGap / 2), cy: y + 43, r: 5 }
     const doorRect = { x: x + 4, y: y + 2, w: 14, h: 24 }
-    const signRect = { x: x + 22, y: y + 3, w: w - 28, h: 27 }
+    const signRect = { x: x + 22, y: y + 1, w: w - 28, h: 31 }
 
     return {
       rect,

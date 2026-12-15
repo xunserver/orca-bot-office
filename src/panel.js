@@ -203,7 +203,8 @@
   function summaryLoading() {
     const el = document.createElement('span')
     el.className = 'chip muted'
-    el.textContent = '正在读取 Orca 实时状态…'
+    el.textContent =
+      state.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
     return el
   }
 

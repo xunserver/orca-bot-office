@@ -413,8 +413,13 @@
     drawProjectIcon(g, spec.icon || 'chip', x + 8, y + Math.round((h - 11) / 2), accent, spec.accentDark || '#1a2a40', spec.accentSoft)
     const textX = x + 23
     const textW = w - 31
-    if (spec.detail) {
-      T(spec.title, textX, y + 8.2, {
+    const detailLines = Array.isArray(spec.detailLines)
+      ? spec.detailLines.filter(Boolean)
+      : spec.detail
+        ? [spec.detail]
+        : []
+    if (detailLines.length > 0) {
+      T(spec.title, textX, y + 8.4, {
         size: spec.titleSize || 8.3,
         weight: 700,
         color: spec.titleColor || '#fff3d4',
@@ -423,23 +428,27 @@
         minSize: 6
       })
       const dotColor = SH.stateColor(spec.state)
-      R(textX, y + 14.3, 3, 3, dotColor)
-      R(textX, y + 14.3, 3, 1, 'rgba(255,255,255,0.35)')
-      T(spec.subtitle, textX + 5, y + 16.1, {
-        size: 5.3,
+      R(textX, y + 13.6, 3, 3, dotColor)
+      R(textX, y + 13.6, 3, 1, 'rgba(255,255,255,0.35)')
+      T(spec.subtitle, textX + 5, y + 15.2, {
+        size: 5.2,
         weight: 600,
         color: spec.subtitleColor || '#c6d4e6',
         align: 'left',
         maxWidth: Math.max(30, textW - 5),
         minSize: 4
       })
-      T(spec.detail, textX, y + 22.2, {
-        size: 5,
-        weight: 600,
-        color: spec.detailColor || '#9fb4d4',
-        align: 'left',
-        maxWidth: textW,
-        minSize: 3.6
+      const lineYs = detailLines.length > 1 ? [21, 26.2] : [22.6]
+      detailLines.forEach((line, index) => {
+        const lineY = lineYs[Math.min(index, lineYs.length - 1)]
+        T(line, textX, y + lineY, {
+          size: spec.detailSize || 4.8,
+          weight: 600,
+          color: spec.detailColor || '#9fb4d4',
+          align: 'left',
+          maxWidth: textW,
+          minSize: spec.detailMinSize || 4
+        })
       })
       return
     }

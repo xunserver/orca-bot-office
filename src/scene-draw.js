@@ -284,20 +284,15 @@
     for (const b of bubbles) C.drawBubble(g, b.cx, b.bottom, b.kind, b.color, t, b.phase)
   }
 
-  function projectCountsText(room) {
-    if (room.totalWorkers === null) return '人数未知'
-    if (room.counts === null) return `共 ${room.totalWorkers} · 状态未知`
-    if (room.totalWorkers === 0) return '暂无 worker'
+  function projectCountsLines(room) {
+    if (room.totalWorkers === null) return ['人数未知']
+    if (room.counts === null) return [`共 ${room.totalWorkers} · 状态未知`]
+    if (room.totalWorkers === 0) return ['暂无 worker']
     const counts = room.counts
-    const parts = [
-      `工作${counts.working || 0}`,
-      `等待处理${counts.blocked || 0}`,
-      `等待中${counts.waiting || 0}`,
-      `空闲${counts.idle || 0}`,
-      `已完成${counts.done || 0}`
+    return [
+      `${stateLabel(room.managerState)} · 工作${counts.working || 0} · 等待处理${counts.blocked || 0} · 等待中${counts.waiting || 0}`,
+      `空闲${counts.idle || 0} · 已完成${counts.done || 0} · 未知${counts.unknown || 0} · 共${room.totalWorkers}`
     ]
-    if (counts.unknown > 0) parts.push(`未知${counts.unknown}`)
-    return `${parts.join(' ')} 共${room.totalWorkers}`
   }
 
   function drawProjectOffice(g, room, t) {
@@ -327,8 +322,7 @@
       seed: 31 + room.index * 7
     })
 
-    const managerStateText = stateLabel(room.managerState)
-    const countsText = projectCountsText(room)
+    const countsLines = projectCountsLines(room)
     P.drawSign(g, {
       x: room.signRect.x,
       y: room.signRect.y,
@@ -336,7 +330,7 @@
       h: room.signRect.h,
       title: room.projectName,
       subtitle: room.managerName,
-      detail: `${managerStateText} · ${countsText}`,
+      detailLines: countsLines,
       accent: pal.accent,
       accentDark: pal.accentDark,
       accentSoft: pal.accentSoft,
