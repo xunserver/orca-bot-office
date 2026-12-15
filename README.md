@@ -94,18 +94,18 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 
 `shots/` 中现有 `bot-office-*.png` 为早期实现（`193ab2d`）的预览图，仅作历史参考；最终验收实图（`shots/office-all-{light,dark}.png` 与 `shots/office-narrow-{light,dark}.png`）待在主人本机桌面 Orca 按 T5 步骤生成。T5 桌面阻塞：当前 headless 宿主无法执行桌面加载/打开/截图，官方 `orca plugin test` 也因缺 declarative 测试资源待本机补齐后复测。
 
-## 验证结果（修复候选 `fix/review-r1`，基线 `aa1881c`）
+## 验证结果（修复候选 `fix/review-r2`，基线 `e07cdde`）
 
-验证对象：分支 `fix/review-r1`，代码提交 `9c39352`（覆盖评审问题单 #2–#9；本 README 验证记录随后的文档提交仅更新文档，不改变代码）。环境：Linux 本机 headless `orca serve`，`orca --version` = `1.4.301`，`node --version` = `v24.21.0`，执行时间 2026-12-15 10:15 UTC。
+验证对象：分支 `fix/review-r2`，代码提交 `aa50b7f`（修复 UI 复验的示例加载摘要与门牌状态截断，以及 worker-show 结构异常计数与 README `worker-list --full` 命令；本 README 验证记录随后的文档提交仅更新文档，不改变代码）。环境：Linux 本机 headless `orca serve`，`orca --version` = `1.4.301`，`node --version` = `v24.21.0`，执行时间 2026-12-15 10:46 UTC。
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`pluginKey: local.bot-office`、`execution: trusted-worker`、`capabilities: []` |
 | 插件检查 | `orca plugin check . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`panels: []`、`editors: []` |
 | 官方插件测试 | `orca plugin test . --json` | 退出 1（`plugin_tests_failed`）：headless 宿主缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（`ERR_MODULE_NOT_FOUND`，非插件断言失败），待 T5 本机补齐资源后复测 |
-| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；`ok: true`，64 / 64 通过（`office-data.test.ts` 42 项 + `panel.test.ts` 22 项），0 失败 |
-| 数据层只读冒烟 | 实时 `collectSnapshot({mode:'auto'})` 对比同期 Orca 清单 | 通过：来源 `live`、`notes: []`，5 间经理室（xui 1、xunserver 0、研发平台 3、像素办公室 1、yui 0），共 5 名在途 worker；5 间均匹配到 project list 项目 ID，`helpers: 0`、`unattributed: 0`（数据随宿主状态变化） |
-| 预览渲染 | `scripts/preview-shot.mjs` 实时/示例 × 浅/深 × 1400/900×720 | 通过：输出至 `.orca/preview/r1-{live,sample}-{light,dark}-{1400,900x720}.png`；实时 1400×1414 含 5 房，示例 1400×1044 含 3 房，900×720 可纵向到达末排；核对示例/加载标识与文案一致、门牌分列等待处理/等待中/空闲/已完成且无横向溢出（预览非最终桌面实图） |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；`ok: true`，66 / 66 通过（`office-data.test.ts` 43 项 + `panel.test.ts` 23 项），0 失败 |
+| 数据层只读冒烟 | 实时 `collectSnapshot({mode:'auto'})` 对比同期 Orca 清单 | 通过：来源 `live`、`notes: []`，5 间经理室（xui 1、xunserver 0、研发平台 1、像素办公室 1、yui 0），共 3 名在途 worker；5 间均匹配到 project list 项目 ID，`helpers: 0`、`unattributed: 0`（数据随宿主状态变化） |
+| 预览渲染 | `scripts/preview-shot.mjs` 实时/示例 × 浅/深 × 1400/900×720 | 通过：输出至 `.orca/preview/r2-{live,sample}-{light,dark}-{1400,900x720}.png`；实时 1400×1414 含 5 房，示例 1400×1044 含 3 房，900×720 可纵向到达末排；核对示例加载摘要/徽标/画布文案一致、门牌两行分列等待处理/等待中/空闲/已完成/未知/总数且 6 状态与 7 房长名测试无省略截断（预览非最终桌面实图） |
 | 桌面实机 | `orca plugin dev load/open/shot` | **T5 待办/阻塞**：headless 宿主返回 `Plugin service is not available on this runtime` 与 `Showing plugin panels is only available in the Orca desktop app`；需主人本机桌面 Orca 执行加载、授权、打开并生成 `shots/office-all-{light,dark}.png` 与 `shots/office-narrow-{light,dark}.png` 四张验收实图 |
 
 主题口径：浅色主题只切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。`shots/` 中现有 PNG 仍为早期实现的历史预览，不能替代 T5 桌面实图。
@@ -122,8 +122,8 @@ src/
   worker.mjs               worker 入口，注册 office.snapshot 请求
   collector.mjs            按契约采集当前宿主数据
   office-data.mjs          数据归一化、直接归属、去重统计、示例数据
-  office-data.test.ts      42 项数据层测试
-  panel.test.ts            22 项面板与布局测试
+  office-data.test.ts      43 项数据层测试
+  panel.test.ts            23 项面板与布局测试
 assets/                    Ark Pixel 字体子集与 OFL 许可证
 scripts/preview-shot.mjs   无头 Chromium 预览截图脚本（开发自检）
 shots/                     历史预览截图（最终验收实图待在桌面 Orca 生成）
