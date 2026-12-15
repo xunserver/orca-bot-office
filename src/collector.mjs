@@ -448,6 +448,7 @@ export async function collectSnapshot(options = {}) {
     source:
       chatFailureCount > 0 ||
       showFailures > 0 ||
+      showsTruncated ||
       workerResult.incomplete ||
       botsIncomplete ||
       agentsOmitted
@@ -469,6 +470,8 @@ export async function collectSnapshot(options = {}) {
     dispatches: workerResult.workers,
     workersIncomplete: workerResult.incomplete,
     workerShows,
+    showFailures,
+    showsTruncated,
     chatsByBot,
     failedChatBots,
     notes

@@ -474,6 +474,9 @@ export function buildSnapshot(raw = {}) {
     worktreesAvailable && !raw.worktreesIncomplete && !raw.worktreesTruncated
   const workersIncomplete = Boolean(raw.workersIncomplete)
   const workerShows = raw.workerShows && typeof raw.workerShows === 'object' ? raw.workerShows : {}
+  const showFailures = Number(raw.showFailures) > 0 ? Number(raw.showFailures) : 0
+  const showsTruncated = Boolean(raw.showsTruncated)
+  const showIncomplete = showFailures > 0 || showsTruncated
   const hostIds = new Set((asArray(raw.hostIds).length ? raw.hostIds : ['local']).map((id) => String(id).toLowerCase()))
 
   let partial =
@@ -486,6 +489,7 @@ export function buildSnapshot(raw = {}) {
     agentsOmitted ||
     !worktreesUsable ||
     workersIncomplete ||
+    showIncomplete ||
     failedChatBots.size > 0
 
   const pushNote = (text) => {
@@ -506,6 +510,13 @@ export function buildSnapshot(raw = {}) {
   }
   if (workersIncomplete && !hasNoteFragment('worker-list')) {
     pushNote('worker-list 结果不完整，人数不可核定')
+  }
+  if (showIncomplete && !hasNoteFragment('详情')) {
+    pushNote(
+      showsTruncated
+        ? '在途 worker 详情查询被截断，人数不可核定'
+        : `${showFailures} 个在途 worker 详情获取失败，人数不可核定`
+    )
   }
 
   const { gm, managers, others } = classifyBots(bots)
@@ -849,6 +860,7 @@ export function buildSnapshot(raw = {}) {
     if (botsIncomplete) countUnknownReason = 'bot list 存在不可达来源'
     else if (workersIncomplete) countUnknownReason = 'worker-list 结果不完整'
     else if (!worktreesUsable) countUnknownReason = 'worktree ps 不可用或被截断'
+    else if (showIncomplete) countUnknownReason = 'worker-show 详情获取失败或截断，归属不完整'
     else if (failedChatBots.has(name) || !botChatsKnown.get(name)) countUnknownReason = 'chats 不可用'
     else if (duplicateNames.has(name)) countUnknownReason = 'bot 重名，归属不明'
     if (countUnknownReason) {

@@ -987,6 +987,75 @@ test('collectSnapshot uses worker-show when a dispatch lacks a session identity'
   assert.ok(calls.includes('orchestration worker-show --dispatch ctx-show --full --json'))
 })
 
+test('collectSnapshot marks counts unknown when worker-show fails or is truncated', async () => {
+  const makeRun = (dispatches, showHandler) => async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') {
+      return { workers: dispatches, scope: { source: 'all' }, page: { total: dispatches.length, hasMore: false, nextCursor: null } }
+    }
+    if (key.startsWith('orchestration worker-show --dispatch ')) {
+      return showHandler(args[args.indexOf('--dispatch') + 1])
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const missingSessionDispatch = (id) => ({
+    dispatchId: id,
+    taskId: `task-${id}`,
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  })
+
+  const failed = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun([missingSessionDispatch('ctx-denied')], () => {
+      throw new Error('show denied')
+    })
+  })
+  assert.equal(failed.source, 'partial')
+  assert.ok(failed.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(failed.projects.every((project) => project.countsError?.includes('worker-show')))
+  assert.equal(failed.totals.workers, null)
+  assert.equal(failed.totals.working, null)
+  assert.ok(failed.notes.some((note) => note.includes('详情获取失败')))
+  assert.equal(failed.unattributed.length, 1)
+  assert.equal(failed.unattributed[0].reason, 'missing session id')
+
+  const showCalls = []
+  const manyDispatches = Array.from({ length: 21 }, (_, index) => missingSessionDispatch(`ctx-many-${index}`))
+  const truncated = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun(manyDispatches, (dispatchId) => {
+      showCalls.push(dispatchId)
+      return { dispatch: { id: dispatchId, depth: 1, creatorDispatchId: null } }
+    })
+  })
+  assert.equal(showCalls.length, 20)
+  assert.equal(truncated.source, 'partial')
+  assert.ok(truncated.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(truncated.projects.every((project) => project.countsError?.includes('worker-show')))
+  assert.equal(truncated.totals.workers, null)
+  assert.ok(truncated.notes.some((note) => note.includes('超过 20 个缺少会话标识')))
+})
+
+
 test('office.snapshot handler catches exceptions and returns an error snapshot instead of sample data', async () => {
   const logs = []
   const handler = createOfficeSnapshotHandler({
