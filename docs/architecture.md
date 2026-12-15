@@ -126,7 +126,7 @@
 - `source`：`live` 所有关键源成功且归属数据完整；`partial` 任一源失败/截断/分页不完整/经理 chats 缺失/辅助详情失败（个别 `unattributed` 属策略排除，不单独把 live 变为 partial，但会写 note）；`error` `bot list` 关键失败或入口异常，返回错误快照而不是示例；`sample` 仅手动 `mode=sample`。
 - `generalManager`：缺少总经理 bot 时为 `null`，禁止虚构占位，禁止自动回退示例。
 - `helpers`：只放 parent chat 可证实的总经理直属在途 worker；`unattributed` 不得进入 helpers 或任何房间。`extras` 只放其他 bot。
-- `unattributed` 项包含 Worker 字段与 `reason`，可选值：`other bot parent`、`indirect parent worker`、`indirect dispatch`、`unknown parent session`、`no parent session`、`session not found in worktree ps`、`worktree bot conflict`、`ambiguous parent chat`、`worktree ps unavailable`、`missing session id`、`attribution conflict`。不参与 `totals` 人数汇总。
+- `unattributed` 项包含 Worker 字段与 `reason`，可选值：`other bot parent`、`indirect parent worker`、`indirect dispatch`、`unknown parent session`、`no parent session`、`session not found in worktree ps`、`worktree bot conflict`、`ambiguous parent chat`、`worktree ps unavailable`、`missing session id`、`missing host`、`attribution conflict`。不参与 `totals` 人数汇总。
 
 `Project`：
 

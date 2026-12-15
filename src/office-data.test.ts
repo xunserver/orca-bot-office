@@ -385,6 +385,33 @@ test('matches managers to project list entries and reports ambiguous matches', (
   const ambiguous = matchManagerProject({ managerName: '同名项目 项目经理', bot: { specialty: '同名项目' } }, duplicateProjects)
   assert.equal(ambiguous.project, null)
   assert.equal(ambiguous.ambiguous, true)
+  const differentLength = matchManagerProject(
+    {
+      managerName: '混合 项目经理',
+      bot: { specialty: '同时负责 xui 与 ai-rd-platform 的交付' }
+    },
+    projectsFixture
+  )
+  assert.equal(differentLength.project, null)
+  assert.equal(differentLength.ambiguous, true)
+  const sameProjectAliases = matchManagerProject(
+    {
+      managerName: 'xui 项目经理',
+      bot: { specialty: '负责 xui、xunserver/xui 与 github:xunserver/xui 的交付' }
+    },
+    projectsFixture
+  )
+  assert.equal(sameProjectAliases.project?.id, 'github:xunserver/xui')
+  assert.equal(sameProjectAliases.ambiguous, false)
+  const duplicateSameId = matchManagerProject(
+    { managerName: 'xui 项目经理', bot: { specialty: '负责 xui 交付' } },
+    [
+      { id: 'same-id', displayName: 'xui', kind: 'git' },
+      { id: 'same-id', displayName: 'xui', kind: 'git' }
+    ]
+  )
+  assert.equal(duplicateSameId.project?.id, 'same-id')
+  assert.equal(duplicateSameId.ambiguous, false)
 })
 
 test('summarizes bot chats', () => {
@@ -684,6 +711,33 @@ test('flags ambiguous project names and duplicate bot names', () => {
   )
   assert.ok(dupSnapshot.notes.some((note) => note.includes('重名 bot')))
   assert.ok(dupSnapshot.projects.filter((p) => p.name === 'xui').every((p) => p.counts === null))
+
+  const multiProjectBots = botsFixture.map((bot) =>
+    bot.name === 'xui 项目经理'
+      ? { ...bot, specialty: '同时负责 xui 与 ai-rd-platform 的交付。' }
+      : bot
+  )
+  const multiSnapshot = buildSnapshot(rawFixture({ bots: multiProjectBots, projectList: projectsFixture }))
+  const multiXui = multiSnapshot.projects.find((p) => p.name === 'xui')
+  assert.equal(multiXui.projectId, null)
+  assert.equal(multiXui.projectName, null)
+  assert.ok(multiSnapshot.notes.some((note) => note.includes('xui 项目经理') && note.includes('项目归属不明')))
+})
+
+test('treats in-flight dispatches without host information as unattributed instead of local', () => {
+  const snapshot = buildSnapshot(
+    rawFixture({
+      dispatches: [activeDispatch('ctx-no-host', IDS.pixelWorker, { host: null })]
+    })
+  )
+  assert.equal(snapshot.source, 'partial')
+  assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.equal(snapshot.totals.workers, null)
+  assert.equal(snapshot.projects.find((p) => p.name === '像素办公室').workers.length, 0)
+  assert.equal(snapshot.unattributed.length, 1)
+  assert.equal(snapshot.unattributed[0].sessionId, IDS.pixelWorker)
+  assert.equal(snapshot.unattributed[0].reason, 'missing host')
+  assert.ok(snapshot.notes.some((note) => note.includes('缺少宿主信息')))
 })
 
 test('caps stored workers at 12 while keeping the full count and overflow', () => {

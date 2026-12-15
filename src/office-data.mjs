@@ -281,24 +281,39 @@ function tokenMatches(haystack, token) {
   return pattern.test(haystack)
 }
 
+function projectIdentity(project) {
+  const id = normalizeId(project?.id)
+  if (id) return `id:${id}`
+  const provider = project?.providerIdentity
+  const owner = normalizeId(provider?.owner)
+  const repo = normalizeId(provider?.repo)
+  if (owner && repo) return `repo:${owner}/${repo}`
+  const canonical = normalizeId(project?.gitRemoteIdentity?.canonicalKey)
+  if (canonical) return `git:${canonical}`
+  const display = normalizeId(project?.displayName || project?.name)
+  return display ? `name:${display}` : ''
+}
+
 export function matchManagerProject(manager, projects = []) {
   if (!manager || !Array.isArray(projects) || projects.length === 0) return { project: null, ambiguous: false }
   const haystack = `${manager.managerName || ''} ${manager.bot?.name || ''} ${manager.bot?.specialty || ''}`.toLowerCase()
-  const matches = []
-  for (const project of projects) {
+  const matches = new Map()
+  for (let index = 0; index < projects.length; index += 1) {
+    const project = projects[index]
     if (!project || typeof project !== 'object') continue
     let best = 0
     for (const token of projectTokens(project)) {
       if (token.length > best && tokenMatches(haystack, token)) best = token.length
     }
-    if (best > 0) matches.push({ project, best })
+    if (best <= 0) continue
+    const identity = projectIdentity(project) || `index:${index}`
+    const existing = matches.get(identity)
+    if (!existing || best > existing.best) matches.set(identity, { project, best })
   }
-  if (matches.length === 0) return { project: null, ambiguous: false }
-  matches.sort((a, b) => b.best - a.best)
-  if (matches.length > 1 && matches[0].best === matches[1].best) {
-    return { project: null, ambiguous: true }
-  }
-  return { project: matches[0].project, ambiguous: false }
+  const results = [...matches.values()]
+  if (results.length === 0) return { project: null, ambiguous: false }
+  if (results.length > 1) return { project: null, ambiguous: true }
+  return { project: results[0].project, ambiguous: false }
 }
 
 function stateFromSessions(sessions) {
@@ -401,16 +416,28 @@ function sortWorkers(workers) {
   })
 }
 
-function dispatchHostMatches(dispatch, hostIds) {
+export function classifyDispatchHost(dispatch, hostIds = ['local']) {
+  const hostSet =
+    hostIds instanceof Set
+      ? hostIds
+      : new Set((Array.isArray(hostIds) ? hostIds : ['local']).map((id) => String(id).toLowerCase()))
   const projection = dispatch?.projection && typeof dispatch.projection === 'object' ? dispatch.projection : null
   const host = projection?.host ?? dispatch?.host
-  if (host && typeof host === 'object') {
-    if (host.kind && String(host.kind).toLowerCase() !== 'local') return false
-    if (host.id && !hostIds.has(String(host.id).toLowerCase())) return false
-  } else if (typeof host === 'string' && host) {
-    if (host.toLowerCase() !== 'local' && !hostIds.has(host.toLowerCase())) return false
+  if (host === undefined || host === null || host === '') return 'missing'
+  if (typeof host === 'object') {
+    const kind = host.kind === undefined || host.kind === null ? '' : String(host.kind).trim().toLowerCase()
+    const id = host.id === undefined || host.id === null ? '' : String(host.id).trim().toLowerCase()
+    if (!kind && !id) return 'missing'
+    if (kind && kind !== 'local') return 'remote'
+    if (id && !hostSet.has(id)) return 'remote'
+    return 'local'
   }
-  return true
+  if (typeof host === 'string') {
+    const value = host.trim().toLowerCase()
+    if (!value) return 'missing'
+    return value === 'local' || hostSet.has(value) ? 'local' : 'remote'
+  }
+  return 'missing'
 }
 
 export function buildErrorSnapshot({ now = Date.now(), mode = 'live', message, notes = [] } = {}) {
@@ -629,16 +656,27 @@ export function buildSnapshot(raw = {}) {
   }
 
   const localDispatches = []
+  const missingHostDispatches = new Set()
   let excludedRemoteDispatches = 0
+  let missingHostCount = 0
   for (const dispatch of dispatches) {
-    if (!dispatchHostMatches(dispatch, hostIds)) {
+    const hostStatus = classifyDispatchHost(dispatch, hostIds)
+    if (hostStatus === 'remote') {
       excludedRemoteDispatches += 1
       continue
     }
     if (!isInFlightDispatch(dispatch)) continue
+    if (hostStatus === 'missing') {
+      missingHostCount += 1
+      missingHostDispatches.add(dispatch)
+    }
     localDispatches.push(dispatch)
   }
   if (excludedRemoteDispatches > 0) pushNote(`已排除 ${excludedRemoteDispatches} 条非当前宿主 worker 记录`)
+  if (missingHostCount > 0) {
+    partial = true
+    pushNote(`有 ${missingHostCount} 条在途 worker 缺少宿主信息，未按当前宿主归属`)
+  }
 
   const dispatchSessions = new Map()
   const workerSessionSet = new Set()
@@ -650,6 +688,7 @@ export function buildSnapshot(raw = {}) {
 
   const resolveAttribution = (dispatch, sessionId, dispatchId) => {
     const show = dispatchId ? workerShows[dispatchId] : null
+    if (missingHostDispatches.has(dispatch)) return { kind: 'unattributed', reason: 'missing host' }
     if (dispatch.projection?.parent) return { kind: 'unattributed', reason: 'indirect dispatch' }
     if (show?.dispatch?.creatorDispatchId) return { kind: 'unattributed', reason: 'indirect dispatch' }
     if (Number(show?.dispatch?.depth) > 1) return { kind: 'unattributed', reason: 'indirect dispatch' }
@@ -861,6 +900,7 @@ export function buildSnapshot(raw = {}) {
     else if (workersIncomplete) countUnknownReason = 'worker-list 结果不完整'
     else if (!worktreesUsable) countUnknownReason = 'worktree ps 不可用或被截断'
     else if (showIncomplete) countUnknownReason = 'worker-show 详情获取失败或截断，归属不完整'
+    else if (missingHostCount > 0) countUnknownReason = '存在缺少宿主信息的在途 worker'
     else if (failedChatBots.has(name) || !botChatsKnown.get(name)) countUnknownReason = 'chats 不可用'
     else if (duplicateNames.has(name)) countUnknownReason = 'bot 重名，归属不明'
     if (countUnknownReason) {

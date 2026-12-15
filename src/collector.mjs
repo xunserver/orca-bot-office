@@ -6,6 +6,7 @@ import {
   buildErrorSnapshot,
   buildSampleSnapshot,
   buildSnapshot,
+  classifyDispatchHost,
   clip,
   extractDispatchSessionId,
   isInFlightDispatch
@@ -517,22 +518,9 @@ export async function collectSnapshot(options = {}) {
   )
 
   const hostSet = new Set(hostIds.map((id) => String(id).toLowerCase()))
-  const dispatchIsLocal = (worker) => {
-    const host = worker?.projection?.host ?? worker?.host
-    if (!host) return true
-    if (typeof host === 'object') {
-      if (host.kind && String(host.kind).toLowerCase() !== 'local') return false
-      if (host.id && !hostSet.has(String(host.id).toLowerCase())) return false
-      return true
-    }
-    if (typeof host === 'string' && host) {
-      return host.toLowerCase() === 'local' || hostSet.has(host.toLowerCase())
-    }
-    return true
-  }
   const missingSessionWorkers = workerResult.workers.filter((worker) => {
     if (!isInFlightDispatch(worker)) return false
-    if (!dispatchIsLocal(worker)) return false
+    if (classifyDispatchHost(worker, hostSet) !== 'local') return false
     if (worker.projection?.parent) return false
     if (extractDispatchSessionId(worker, {})) return false
     return Boolean(worker.dispatchId || worker.taskId)
