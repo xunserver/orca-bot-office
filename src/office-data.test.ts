@@ -1282,6 +1282,69 @@ test('collectSnapshot marks counts unknown when worker-show fails or is truncate
 })
 
 
+test('treats malformed worker-show responses as show failures with unknown counts', async () => {
+  const dispatch = {
+    dispatchId: 'ctx-malformed-show',
+    taskId: 'task-malformed-show',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  }
+  const malformedResponses = [
+    { unexpected: true },
+    [],
+    null,
+    { dispatch: null, worker: null },
+    { dispatch: { id: 'ctx-malformed-show' }, worker: {} }
+  ]
+  for (const malformed of malformedResponses) {
+    const run = async (args) => {
+      const key = args.join(' ')
+      if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+      if (key === 'project list --json') return { projects: projectsFixture }
+      if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      if (key === 'worktree ps --json') return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      if (key === 'orchestration worker-list --full --json') {
+        return { workers: [dispatch], scope: { source: 'all' }, page: { total: 1, hasMore: false, nextCursor: null } }
+      }
+      if (key.startsWith('orchestration worker-show ')) return malformed
+      if (args[0] === 'bot' && args[1] === 'chats') {
+        const name = args[args.indexOf('--bot') + 1]
+        return chatsFixture[name] || { bot: name, chats: [] }
+      }
+      throw new Error(`unexpected orca args: ${key}`)
+    }
+    const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, run })
+    assert.equal(snapshot.source, 'partial')
+    assert.equal(snapshot.totals.workers, null)
+    assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+    assert.ok(snapshot.projects.every((project) => project.countsError?.includes('worker-show')))
+    assert.ok(snapshot.notes.some((note) => note.includes('详情返回结构无效')))
+  }
+
+  const invalidShowDispatch = {
+    ...dispatch,
+    resource: { endpointIncarnation: null, worktreeId: 'wt-none' }
+  }
+  const direct = buildSnapshot(
+    rawFixture({
+      dispatches: [invalidShowDispatch],
+      workerShows: { 'ctx-malformed-show': { unexpected: true } }
+    })
+  )
+  assert.equal(direct.source, 'partial')
+  assert.equal(direct.totals.workers, null)
+  assert.ok(direct.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(direct.notes.some((note) => note.includes('详情获取失败')))
+})
+
 test('office.snapshot handler catches exceptions and returns an error snapshot instead of sample data', async () => {
   const logs = []
   const handler = createOfficeSnapshotHandler({

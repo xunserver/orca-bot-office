@@ -9,7 +9,8 @@ import {
   classifyDispatchHost,
   clip,
   extractDispatchSessionId,
-  isInFlightDispatch
+  isInFlightDispatch,
+  isValidWorkerShow
 } from './office-data.mjs'
 
 const MAX_WORKER_PAGES = 20
@@ -527,6 +528,7 @@ export async function collectSnapshot(options = {}) {
   })
   const workerShows = {}
   let showFailures = 0
+  let showInvalid = 0
   let showsTruncated = false
   if (missingSessionWorkers.length > 0) {
     let targets = missingSessionWorkers
@@ -563,10 +565,11 @@ export async function collectSnapshot(options = {}) {
             ['orchestration', 'worker-show', '--dispatch', dispatchId, '--full', '--json'],
             allowed
           )
-          if (result && typeof result === 'object') {
+          if (isValidWorkerShow(result)) {
             workerShows[dispatchId] = result
           } else {
             showFailures += 1
+            showInvalid += 1
           }
         } catch {
           showFailures += 1
@@ -576,6 +579,7 @@ export async function collectSnapshot(options = {}) {
     await Promise.all(
       Array.from({ length: Math.min(MAX_SHOW_CONCURRENCY, targets.length) }, () => showWorker())
     )
+    if (showInvalid > 0) notes.push(`${showInvalid} 个在途 worker 详情返回结构无效`)
     if (showFailures > 0) notes.push(`${showFailures} 个在途 worker 详情获取失败`)
   }
 

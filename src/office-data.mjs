@@ -114,6 +114,28 @@ export function mapDispatchState(worker) {
   return 'unknown'
 }
 
+export function isValidWorkerShow(show) {
+  if (!show || typeof show !== 'object' || Array.isArray(show)) return false
+  const dispatch = show.dispatch
+  const worker = show.worker
+  if (dispatch && typeof dispatch === 'object' && !Array.isArray(dispatch)) {
+    if (
+      'processIncarnation' in dispatch ||
+      'assigneePaneKey' in dispatch ||
+      'creatorDispatchId' in dispatch ||
+      'depth' in dispatch
+    ) {
+      return true
+    }
+  }
+  if (worker && typeof worker === 'object' && !Array.isArray(worker)) {
+    if ('processIncarnation' in worker || Array.isArray(worker.effects) || 'dispatchId' in worker) {
+      return true
+    }
+  }
+  return false
+}
+
 export function extractDispatchSessionId(dispatch, workerShows = {}) {
   if (!dispatch || typeof dispatch !== 'object') return null
   const direct = dispatch._sessionId || dispatch.sessionId
@@ -500,8 +522,17 @@ export function buildSnapshot(raw = {}) {
   const worktreesUsable =
     worktreesAvailable && !raw.worktreesIncomplete && !raw.worktreesTruncated
   const workersIncomplete = Boolean(raw.workersIncomplete)
-  const workerShows = raw.workerShows && typeof raw.workerShows === 'object' ? raw.workerShows : {}
-  const showFailures = Number(raw.showFailures) > 0 ? Number(raw.showFailures) : 0
+  const rawWorkerShows =
+    raw.workerShows && typeof raw.workerShows === 'object' && !Array.isArray(raw.workerShows)
+      ? raw.workerShows
+      : {}
+  const workerShows = {}
+  let invalidShowEntries = 0
+  for (const [dispatchId, show] of Object.entries(rawWorkerShows)) {
+    if (isValidWorkerShow(show)) workerShows[dispatchId] = show
+    else invalidShowEntries += 1
+  }
+  const showFailures = Math.max(0, Number(raw.showFailures) || 0) + invalidShowEntries
   const showsTruncated = Boolean(raw.showsTruncated)
   const showIncomplete = showFailures > 0 || showsTruncated
   const hostIds = new Set((asArray(raw.hostIds).length ? raw.hostIds : ['local']).map((id) => String(id).toLowerCase()))

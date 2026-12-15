@@ -54,7 +54,7 @@ worker 进程并行调用本机 Orca CLI（优先 `ORCA_CLI_COMMAND` / `~/.confi
 | `orca project list --json` | 项目 ID、显示名与仓库身份，核对项目归属且不随索引变化 |
 | `orca agent list --json` | agent 会话状态、worktree 与活动信息 |
 | `orca worktree ps --json` | 工作区与 `agents[].parentPaneKey`，用于直接归属 |
-| `orca orchestration worker-list --json` | 当前宿主与分页的派发状态、workspace、resource 信息 |
+| `orca orchestration worker-list --full --json` | 当前宿主与分页的派发状态、workspace、resource 信息 |
 | `orca bot chats --bot <name> --all --json` | 各 bot 会话，用于把 `parentPaneKey` 解析到启动经理的 chat id |
 
 统计与归属规则：
