@@ -464,8 +464,10 @@ export function buildSnapshot(raw = {}) {
   const chatsByBot = raw.chatsByBot && typeof raw.chatsByBot === 'object' ? raw.chatsByBot : {}
   const failedChatBots = new Set(asArray(raw.failedChatBots).map(String))
   const projectListFailed = Boolean(raw.projectListFailed)
+  const botsIncomplete = Boolean(raw.botsIncomplete)
   const agentsFailed = Boolean(raw.agentsFailed)
   const agentsTruncated = Boolean(raw.agentsTruncated)
+  const agentsOmitted = Boolean(raw.agentsOmitted)
   const worktrees = asArray(raw.worktrees).filter((w) => w && typeof w === 'object')
   const worktreesAvailable = Array.isArray(raw.worktrees)
   const worktreesUsable =
@@ -477,9 +479,11 @@ export function buildSnapshot(raw = {}) {
   let partial =
     Boolean(raw.partial) ||
     raw.source === 'partial' ||
+    botsIncomplete ||
     projectListFailed ||
     agentsFailed ||
     agentsTruncated ||
+    agentsOmitted ||
     !worktreesUsable ||
     workersIncomplete ||
     failedChatBots.size > 0
@@ -491,10 +495,12 @@ export function buildSnapshot(raw = {}) {
   const hasNoteFragment = (fragment) => notes.some((note) => note.includes(fragment))
 
   if (bots.length === 0) pushNote('bot 列表为空')
+  if (botsIncomplete && !hasNoteFragment('不可达')) pushNote('bot list 存在不可达来源，数据范围不完整')
   if (projectListFailed) pushNote('project list 不可用，无法匹配项目信息')
   if (projectList.length === 0 && !projectListFailed) pushNote('项目列表为空')
   if (agentsFailed) pushNote('agent list 不可用，角色状态标为 unknown')
   if (agentsTruncated) pushNote('agent list 结果被截断，部分角色状态可能缺失')
+  if (agentsOmitted && !hasNoteFragment('省略了宿主')) pushNote('agent list 省略了部分宿主，部分角色状态可能缺失')
   if (!worktreesUsable && !hasNoteFragment('worktree ps')) {
     pushNote('worktree ps 不可用或被截断，无法确认 worker 直接归属')
   }
@@ -840,7 +846,8 @@ export function buildSnapshot(raw = {}) {
       }
     }
     let countUnknownReason = null
-    if (workersIncomplete) countUnknownReason = 'worker-list 结果不完整'
+    if (botsIncomplete) countUnknownReason = 'bot list 存在不可达来源'
+    else if (workersIncomplete) countUnknownReason = 'worker-list 结果不完整'
     else if (!worktreesUsable) countUnknownReason = 'worktree ps 不可用或被截断'
     else if (failedChatBots.has(name) || !botChatsKnown.get(name)) countUnknownReason = 'chats 不可用'
     else if (duplicateNames.has(name)) countUnknownReason = 'bot 重名，归属不明'

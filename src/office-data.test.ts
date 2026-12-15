@@ -1145,6 +1145,201 @@ test('collectSnapshot treats malformed worker-list output as incomplete', async 
   assert.ok(snapshot.notes.some((note) => note.includes('worker-list 返回结构无效')))
 })
 
+test('collectSnapshot treats worker-list warnings, restricted scope and total mismatch as incomplete range', async () => {
+  const makeRun = (workerListResponse, worktreeResponse) => async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') {
+      return (
+        worktreeResponse || {
+          worktrees: worktreesFixture(),
+          truncated: false,
+          totalCount: worktreesFixture().length,
+          hostScope: { hostIds: ['local'], omittedHostIds: [] }
+        }
+      )
+    }
+    if (key.startsWith('orchestration worker-list')) return workerListResponse
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+
+  const scenarios = [
+    {
+      name: 'warnings',
+      response: {
+        workers: [],
+        warnings: ['scope truncated: only bound runs visible'],
+        scope: { source: 'all' },
+        page: { total: 0, hasMore: false, nextCursor: null }
+      },
+      note: 'worker-list 警告'
+    },
+    {
+      name: 'scope',
+      response: {
+        workers: [],
+        warnings: [],
+        scope: { source: 'bound-run' },
+        page: { total: 0, hasMore: false, nextCursor: null }
+      },
+      note: 'scope.source=bound-run'
+    },
+    {
+      name: 'total',
+      response: {
+        workers: dispatchesFixture().slice(0, 2),
+        scope: { source: 'all' },
+        page: { total: 13, hasMore: false, nextCursor: null }
+      },
+      note: '声明总数 13 与已收集 2'
+    }
+  ]
+  for (const scenario of scenarios) {
+    const snapshot = await collectSnapshot({
+      mode: 'auto',
+      now: () => 3000,
+      run: makeRun(scenario.response)
+    })
+    assert.equal(snapshot.source, 'partial', `${scenario.name} should be partial`)
+    assert.ok(
+      snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null),
+      `${scenario.name} should make counts unknown`
+    )
+    assert.equal(snapshot.totals.workers, null)
+    assert.equal(snapshot.totals.working, null)
+    assert.ok(
+      snapshot.notes.some((note) => note.includes(scenario.note)),
+      `${scenario.name} should explain: ${scenario.note}`
+    )
+  }
+
+  const allWorkers = dispatchesFixture()
+  const paginatedRun = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') {
+      return { worktrees: worktreesFixture(), truncated: false, totalCount: worktreesFixture().length, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return {
+        workers: allWorkers.slice(0, 6),
+        warnings: [
+          'Showing 100 of 327 Dispatches, newest first; more are on later pages. Follow page.nextCursor with --cursor.'
+        ],
+        scope: { source: 'all' },
+        page: { total: allWorkers.length, hasMore: true, nextCursor: 'cursor-2' }
+      }
+    }
+    if (key === 'orchestration worker-list --full --json --cursor cursor-2') {
+      return {
+        workers: allWorkers.slice(6),
+        scope: { source: 'all' },
+        page: { total: allWorkers.length, hasMore: false, nextCursor: null }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const live = await collectSnapshot({ mode: 'auto', now: () => 3000, run: paginatedRun })
+  assert.equal(live.source, 'live')
+  assert.equal(live.totals.workers, 4)
+})
+
+test('collectSnapshot treats bot list unreachable, worktree omissions and totalCount mismatch as incomplete', async () => {
+  const makeRun = (overrides = {}) => async (args) => {
+    const key = args.join(' ')
+    if (overrides[key]) return overrides[key]()
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') {
+      return { worktrees: worktreesFixture(), truncated: false, totalCount: worktreesFixture().length, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return { workers: dispatchesFixture(), scope: { source: 'all' }, page: { total: dispatchesFixture().length, hasMore: false, nextCursor: null } }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+
+  const unreachable = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun({
+      'bot list --json': () => ({
+        bots: botsFixture,
+        unreachable: [{ id: 'bot-remote', name: '远端经理', reason: 'host_offline' }]
+      })
+    })
+  })
+  assert.equal(unreachable.source, 'partial')
+  assert.ok(unreachable.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(unreachable.projects.every((project) => project.countsError?.includes('不可达')))
+  assert.ok(unreachable.notes.some((note) => note.includes('不可达') && note.includes('远端经理')))
+
+  const worktreeTotal = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun({
+      'worktree ps --json': () => ({
+        worktrees: worktreesFixture(),
+        truncated: false,
+        totalCount: 999,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      })
+    })
+  })
+  assert.equal(worktreeTotal.source, 'partial')
+  assert.ok(worktreeTotal.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(worktreeTotal.notes.some((note) => note.includes('声明总数 999')))
+
+  const omitted = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun({
+      'worktree ps --json': () => ({
+        worktrees: worktreesFixture(),
+        truncated: false,
+        totalCount: worktreesFixture().length,
+        hostScope: { hostIds: ['local'], omittedHostIds: ['remote-9'] }
+      })
+    })
+  })
+  assert.equal(omitted.source, 'partial')
+  assert.ok(omitted.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(omitted.notes.some((note) => note.includes('省略了宿主') && note.includes('remote-9')))
+
+  const agentOmitted = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: makeRun({
+      'agent list --json': () => ({
+        agents: agentsFixture,
+        truncated: false,
+        hostScope: { hostIds: ['local'], omittedHostIds: ['remote-9'] }
+      })
+    })
+  })
+  assert.equal(agentOmitted.source, 'partial')
+  assert.ok(agentOmitted.notes.some((note) => note.includes('agent list 省略了宿主')))
+  assert.ok(agentOmitted.projects.every((project) => typeof project.totalWorkers === 'number'))
+})
+
+
 test('CLI helpers parse JSON and resolve a custom command', () => {
   assert.deepEqual(parseCliJson('noise\n{"ok":true,"result":{"a":1}}\ntrailer'), {
     ok: true,

@@ -96,9 +96,19 @@ function dedupeWorkers(workers) {
   return { workers: result, duplicateCount }
 }
 
+function isPaginationNotice(warning) {
+  const text = String(warning ?? '')
+  return (
+    /^Showing \d+ of \d+ Dispatches, newest first;/i.test(text) &&
+    /page\.nextCursor|--cursor/i.test(text)
+  )
+}
+
 async function fetchWorkerPages(run, notes) {
   const collected = []
   const warnings = []
+  const scopeSources = new Set()
+  let reportedTotal = null
   let cursor = null
   let pages = 0
   let incomplete = false
@@ -129,7 +139,15 @@ async function fetchWorkerPages(run, notes) {
     if (Array.isArray(result.warnings)) {
       warnings.push(...result.warnings.filter(Boolean).map(String))
     }
+    const scope = result.scope && typeof result.scope === 'object' ? result.scope : null
+    if (scope && scope.source !== undefined && scope.source !== null) {
+      const source = String(scope.source).trim().toLowerCase()
+      if (source && source !== 'all') scopeSources.add(source)
+    }
     const page = result.page && typeof result.page === 'object' ? result.page : null
+    if (page && typeof page.total === 'number' && Number.isFinite(page.total) && page.total >= 0) {
+      reportedTotal = page.total
+    }
     const nextCursor = String((page && page.nextCursor) || result.nextCursor || '').trim() || null
     const hasMore = page ? Boolean(page.hasMore) : Boolean(nextCursor)
     pages += 1
@@ -156,6 +174,22 @@ async function fetchWorkerPages(run, notes) {
       break
     }
     cursor = nextCursor
+  }
+  for (const source of scopeSources) {
+    incomplete = true
+    if (!error) error = new Error(`worker-list 范围受限：${source}`)
+    notes.push(`worker-list 范围受限（scope.source=${source}），结果不完整`)
+  }
+  const notableWarnings = [...new Set(warnings.filter((warning) => !isPaginationNotice(warning)))]
+  for (const warning of notableWarnings) {
+    incomplete = true
+    if (!error) error = new Error(warning)
+    notes.push(`worker-list 警告：${clip(warning, 100)}`)
+  }
+  if (reportedTotal !== null && reportedTotal !== collected.length) {
+    incomplete = true
+    if (!error) error = new Error('worker-list 总数与已收集数不一致')
+    notes.push(`worker-list 声明总数 ${reportedTotal} 与已收集 ${collected.length} 条不一致，结果可能不完整`)
   }
   const deduped = dedupeWorkers(collected)
   if (deduped.duplicateCount > 0) notes.push(`worker-list 去重 ${deduped.duplicateCount} 条重复派发`)
@@ -214,6 +248,21 @@ export async function collectSnapshot(options = {}) {
     return buildErrorSnapshot({ now: now(), mode: 'live', message: 'bot list 返回结构无效', notes })
   }
   const bots = botsRes.bots.filter((bot) => bot && typeof bot === 'object')
+  let botsIncomplete = false
+  const unreachable = Array.isArray(botsRes.unreachable) ? botsRes.unreachable.filter(Boolean) : []
+  if (unreachable.length > 0) {
+    botsIncomplete = true
+    const labels = unreachable
+      .slice(0, 5)
+      .map((item) => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object') {
+          return String(item.name || item.id || item.bot || item.hostId || item.reason || '未知来源')
+        }
+        return String(item)
+      })
+    notes.push(`bot list 有 ${unreachable.length} 个不可达来源：${clip(labels.join('、'), 80)}`)
+  }
 
   let projectList = []
   let projectListFailed = false
@@ -229,6 +278,7 @@ export async function collectSnapshot(options = {}) {
   let agents = []
   let agentsFailed = false
   let agentsTruncated = false
+  let agentsOmitted = false
   if (!agentsCall.ok) {
     agentsFailed = true
   } else if (agentsCall.value && typeof agentsCall.value === 'object' && Array.isArray(agentsCall.value.agents)) {
@@ -236,6 +286,13 @@ export async function collectSnapshot(options = {}) {
     if (agentsCall.value.truncated === true) {
       agentsTruncated = true
       notes.push('agent list 结果被截断，部分角色状态可能缺失')
+    }
+    const omittedHostIds = Array.isArray(agentsCall.value.hostScope?.omittedHostIds)
+      ? agentsCall.value.hostScope.omittedHostIds.map(String).filter(Boolean)
+      : []
+    if (omittedHostIds.length > 0) {
+      agentsOmitted = true
+      notes.push(`agent list 省略了宿主 ${clip(omittedHostIds.join('、'), 60)}，部分角色状态可能缺失`)
     }
   } else {
     agentsFailed = true
@@ -249,10 +306,28 @@ export async function collectSnapshot(options = {}) {
     worktreesIncomplete = true
   } else if (worktreesCall.value && typeof worktreesCall.value === 'object' && Array.isArray(worktreesCall.value.worktrees)) {
     worktrees = worktreesCall.value.worktrees
-    if (worktreesCall.value.truncated === true) {
+    const worktreeResult = worktreesCall.value
+    if (worktreeResult.truncated === true) {
       worktreesIncomplete = true
       worktreesTruncated = true
       notes.push('worktree ps 结果被截断，worker 归属可能不完整')
+    }
+    const omittedHostIds = Array.isArray(worktreeResult.hostScope?.omittedHostIds)
+      ? worktreeResult.hostScope.omittedHostIds.map(String).filter(Boolean)
+      : []
+    if (omittedHostIds.length > 0) {
+      worktreesIncomplete = true
+      notes.push(`worktree ps 省略了宿主 ${clip(omittedHostIds.join('、'), 60)}，worker 归属可能不完整`)
+    }
+    if (
+      typeof worktreeResult.totalCount === 'number' &&
+      Number.isFinite(worktreeResult.totalCount) &&
+      worktreeResult.totalCount !== worktrees.length
+    ) {
+      worktreesIncomplete = true
+      notes.push(
+        `worktree ps 声明总数 ${worktreeResult.totalCount} 与返回 ${worktrees.length} 条不一致，worker 归属可能不完整`
+      )
     }
   } else {
     worktreesIncomplete = true
@@ -367,24 +442,26 @@ export async function collectSnapshot(options = {}) {
     if (showFailures > 0) notes.push(`${showFailures} 个在途 worker 详情获取失败`)
   }
 
-  if (workerResult.incomplete && workerResult.error) {
-    // fetchWorkerPages already recorded a detail note; keep warning text when relevant.
-    if (workerResult.warnings.some((warning) => /meta|unsupported|stale/i.test(warning))) {
-      notes.push(clip(workerResult.warnings.join('；'), 100))
-    }
-  }
-
   return buildSnapshot({
     now: now(),
     mode: 'live',
-    source: chatFailureCount > 0 || showFailures > 0 || workerResult.incomplete ? 'partial' : 'live',
-    partial: chatsTruncated || showFailures > 0 || showsTruncated,
+    source:
+      chatFailureCount > 0 ||
+      showFailures > 0 ||
+      workerResult.incomplete ||
+      botsIncomplete ||
+      agentsOmitted
+        ? 'partial'
+        : 'live',
+    partial: chatsTruncated || showFailures > 0 || showsTruncated || botsIncomplete || agentsOmitted,
     bots,
+    botsIncomplete,
     projectList,
     projectListFailed,
     agents,
     agentsFailed,
     agentsTruncated,
+    agentsOmitted,
     worktrees,
     worktreesIncomplete,
     worktreesTruncated,
