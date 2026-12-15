@@ -79,11 +79,26 @@ function escapeCmdArgument(value) {
   return arg
 }
 
+function normalizeCliSpec(cli) {
+  if (cli && typeof cli === 'object') {
+    const command = String(cli.command ?? cli.executable ?? cli.path ?? '')
+    const argsPrefix = Array.isArray(cli.argsPrefix) ? cli.argsPrefix.map((arg) => String(arg)) : []
+    const env =
+      cli.env && typeof cli.env === 'object' && !Array.isArray(cli.env) ? cli.env : {}
+    return { command, argsPrefix, env }
+  }
+  return { command: String(cli ?? ''), argsPrefix: [], env: {} }
+}
+
 export function buildCliInvocation(cli, args = [], options = {}) {
   const platform = options.platform || process.platform
   const env = options.env || process.env
-  const list = Array.isArray(args) ? args.map((arg) => String(arg)) : []
-  const command = String(cli ?? '')
+  const spec = normalizeCliSpec(cli)
+  const list = [
+    ...spec.argsPrefix,
+    ...(Array.isArray(args) ? args.map((arg) => String(arg)) : [])
+  ]
+  const command = spec.command
   if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(command)) {
     const normalized = path.win32.normalize(command)
     const commandLine = [escapeCmdCommand(normalized), ...list.map((arg) => escapeCmdArgument(arg))].join(' ')
@@ -192,7 +207,7 @@ export function resolveOrcaCli(env = process.env, options = {}) {
     const candidate = stripQuotes(rawCandidate)
     if (!candidate) return null
     if (isOrcaDesktopExecutable(candidate, env, isWindows, pathImpl)) {
-      if (!desktopCandidates.includes(candidate)) desktopCandidates.push(candidate)
+      if (exists(candidate) && !desktopCandidates.includes(candidate)) desktopCandidates.push(candidate)
       return null
     }
     return exists(candidate) ? candidate : null
@@ -278,9 +293,46 @@ export function resolveOrcaCli(env = process.env, options = {}) {
         if (found) return found
       }
     }
+    const localAppData = stripQuotes(getEnvValue(env, 'LOCALAPPDATA', true))
+    const knownDesktopExecutables = []
+    if (localAppData) {
+      knownDesktopExecutables.push(pathImpl.join(localAppData, 'Programs', 'orca', 'orca.exe'))
+    }
+    for (const programFilesKey of ['ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)']) {
+      const programFiles = stripQuotes(getEnvValue(env, programFilesKey, true))
+      if (programFiles) {
+        knownDesktopExecutables.push(pathImpl.join(programFiles, 'orca', 'orca.exe'))
+      }
+    }
+    for (const candidate of knownDesktopExecutables) {
+      if (
+        isOrcaDesktopExecutable(candidate, env, isWindows, pathImpl) &&
+        exists(candidate) &&
+        !desktopCandidates.includes(candidate)
+      ) {
+        desktopCandidates.push(candidate)
+      }
+    }
+    for (const exe of desktopCandidates) {
+      const bundledCli = pathImpl.join(
+        pathImpl.dirname(exe),
+        'resources',
+        'orcad-template',
+        'out',
+        'cli',
+        'index.js'
+      )
+      if (exists(bundledCli)) {
+        return {
+          command: exe,
+          argsPrefix: [bundledCli],
+          env: { ELECTRON_RUN_AS_NODE: '1' }
+        }
+      }
+    }
     if (desktopCandidates.length > 0) {
       throw new Error(
-        `未找到可用的 Orca CLI，检测到 Orca Desktop Electron 程序（${clip(desktopCandidates[0], 120)}）不能直接作为 CLI；请设置 ORCA_CLI_COMMAND 或 ORCA_CLI_BIN_DIR`
+        `未找到可用的 Orca CLI，检测到 Orca Desktop Electron 程序（${clip(desktopCandidates[0], 120)}）且缺少内置 CLI 脚本，不能直接作为 CLI；请设置 ORCA_CLI_COMMAND 或 ORCA_CLI_BIN_DIR`
       )
     }
   }
@@ -385,7 +437,16 @@ export function runOrcaJson(
     execFileImpl = execFile
   } = {}
 ) {
+  const spec = normalizeCliSpec(cli)
   const childEnv = sanitizeChildEnv(env)
+  for (const [key, value] of Object.entries(spec.env)) {
+    if (value === undefined) continue
+    if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') {
+      childEnv.ELECTRON_RUN_AS_NODE = value === true ? '1' : value === false ? '0' : String(value)
+    } else {
+      Object.assign(childEnv, sanitizeChildEnv({ [key]: value }))
+    }
+  }
   const invocation = buildCliInvocation(cli, args, { platform, env: childEnv })
   return new Promise((resolve, reject) => {
     execFileImpl(
@@ -412,12 +473,12 @@ export function runOrcaJson(
             reject(new Error(stdoutDetail))
             return
           }
-          const stderrDetail = sanitizeCliError(stderr, cli)
+          const stderrDetail = sanitizeCliError(stderr, spec.command)
           if (stderrDetail) {
             reject(new Error(stderrDetail))
             return
           }
-          const messageDetail = sanitizeCliError(error.message, cli)
+          const messageDetail = sanitizeCliError(error.message, spec.command)
           if (messageDetail) {
             reject(new Error(messageDetail))
             return

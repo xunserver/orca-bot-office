@@ -2122,6 +2122,77 @@ test('resolveOrcaCli selects Windows CLI wrappers, honors common directories, PA
   assert.deepEqual(whereCalls, ['orca'])
 })
 
+test('Windows desktop Electron fallback uses bundled Orca CLI script when available', async () => {
+  const localAppData = 'C:\\Users\\u\\AppData\\Local'
+  const desktopExe = path.win32.join(localAppData, 'Programs', 'orca', 'orca.exe')
+  const bundledCli = path.win32.join(
+    path.win32.dirname(desktopExe),
+    'resources',
+    'orcad-template',
+    'out',
+    'cli',
+    'index.js'
+  )
+  const allowed = new Set([desktopExe, bundledCli])
+  const fakeFs = {
+    accessSync(candidate) {
+      if (!allowed.has(candidate)) {
+        const error = new Error(`ENOENT: ${candidate}`)
+        error.code = 'ENOENT'
+        throw error
+      }
+    }
+  }
+  const windowsEnv = {
+    LOCALAPPDATA: localAppData,
+    USERPROFILE: 'C:\\Users\\u'
+  }
+  const resolved = resolveOrcaCli(windowsEnv, { platform: 'win32', fs: fakeFs })
+  assert.ok(resolved && typeof resolved === 'object')
+  assert.equal(resolved.command, desktopExe)
+  assert.deepEqual(Array.from(resolved.argsPrefix), [bundledCli])
+  assert.deepEqual({ ...resolved.env }, { ELECTRON_RUN_AS_NODE: '1' })
+
+  const invocation = buildCliInvocation(resolved, ['bot', 'list', '--json'], {
+    platform: 'win32',
+    env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }
+  })
+  assert.equal(invocation.command, desktopExe)
+  assert.deepEqual(Array.from(invocation.args), [bundledCli, 'bot', 'list', '--json'])
+  assert.deepEqual({ ...invocation.options }, {})
+
+  let captured = null
+  const baseEnv = {
+    ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+    ELECTRON_RUN_AS_NODE: '0',
+    NODE_OPTIONS: '--require evil.js',
+    NODE_REPL_EXTERNAL_MODULE: 'evil',
+    BUN_OPTIONS: '--preload evil',
+    ORCA_KEEP: 'yes'
+  }
+  const fakeExec = (command, args, options, callback) => {
+    captured = { command, args, options }
+    callback(null, JSON.stringify({ ok: true, result: { ok: true } }), '')
+  }
+  const result = await runOrcaJson(['bot', 'list', '--json'], {
+    cli: resolved,
+    platform: 'win32',
+    env: baseEnv,
+    timeoutMs: 999,
+    execFileImpl: fakeExec
+  })
+  assert.deepEqual(result, { ok: true })
+  assert.equal(captured.command, desktopExe)
+  assert.deepEqual(Array.from(captured.args), [bundledCli, 'bot', 'list', '--json'])
+  assert.equal(captured.options.env.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(captured.options.env.NODE_OPTIONS, undefined)
+  assert.equal(captured.options.env.NODE_REPL_EXTERNAL_MODULE, undefined)
+  assert.equal(captured.options.env.BUN_OPTIONS, undefined)
+  assert.equal(captured.options.env.ORCA_KEEP, 'yes')
+  assert.equal(captured.options.windowsVerbatimArguments, undefined)
+  assert.equal(captured.options.timeout, 999)
+})
+
 test('buildCliInvocation wraps Windows .cmd/.bat through cmd.exe with escaped arguments', () => {
   const cli = 'C:\\Program Files\\orca\\cli\\bin\\orca.cmd'
   const env = { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }
