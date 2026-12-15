@@ -634,11 +634,38 @@ async function fetchWorkerPages(run, notes, timeoutFor = (ms) => ms) {
 }
 
 function extractHostIds(agentResult, worktreeResult) {
+  let ids = []
   for (const result of [agentResult, worktreeResult]) {
-    const ids = result?.hostScope?.hostIds
-    if (Array.isArray(ids) && ids.length > 0) return ids.map(String)
+    const hostIds = result?.hostScope?.hostIds
+    if (Array.isArray(hostIds) && hostIds.length > 0) {
+      ids = hostIds.map(String)
+      break
+    }
   }
-  return ['local']
+  if (ids.length === 0) ids = ['local']
+  if (!ids.some((id) => id.toLowerCase() === 'local')) ids.push('local')
+  return ids
+}
+
+export function extractBotServerSelector(bots = []) {
+  const list = Array.isArray(bots) ? bots : []
+  for (const bot of list) {
+    if (!bot || typeof bot !== 'object') continue
+    const server = bot.server
+    if (!server) continue
+    if (typeof server === 'string') {
+      const value = server.trim()
+      if (value) return value
+      continue
+    }
+    if (typeof server === 'object') {
+      for (const field of ['on', 'name']) {
+        const value = server[field]
+        if (typeof value === 'string' && value.trim()) return value.trim()
+      }
+    }
+  }
+  return null
 }
 
 export async function collectSnapshot(options = {}) {
@@ -659,8 +686,22 @@ export async function collectSnapshot(options = {}) {
   const deadlineAt = Date.now() + budgetMs
   const remainingMs = () => deadlineAt - Date.now()
   const phaseTimeout = (maxMs) => Math.max(0, Math.min(maxMs, remainingMs()))
-
-  const settle = async (args, label, timeoutMs = 7000) => {
+  const envSource =
+    options.env && typeof options.env === 'object' ? options.env : process.env
+  const explicitEnvironment =
+    options.environment !== undefined && options.environment !== null
+      ? String(options.environment).trim()
+      : String(envSource?.ORCA_BOT_OFFICE_ENVIRONMENT ?? '').trim()
+  let environmentSelector = explicitEnvironment || null
+  const argsForEnvironment = (selector, args) =>
+    selector ? ['--environment', selector, ...args] : args
+  const callInEnvironment = (selector, args, timeoutMs) =>
+    callWithTimeout(
+      (childArgs, opts) => run(argsForEnvironment(selector, childArgs), opts),
+      args,
+      timeoutMs
+    )
+  const settleWith = async (selector, args, label, timeoutMs = 7000) => {
     const allowed = phaseTimeout(timeoutMs)
     if (allowed <= 0) {
       const error = new Error('采集时间预算耗尽')
@@ -669,20 +710,74 @@ export async function collectSnapshot(options = {}) {
       return { ok: false, error }
     }
     try {
-      return { ok: true, value: await callWithTimeout(run, args, allowed) }
+      return { ok: true, value: await callInEnvironment(selector, args, allowed) }
     } catch (error) {
       notes.push(`${label} 获取失败：${clip(error?.message || error, 70)}`)
       return { ok: false, error }
     }
   }
 
-  const [botsCall, projectsCall, agentsCall, worktreesCall, workerResult] = await Promise.all([
-    settle(['bot', 'list', '--json'], 'bot list'),
-    settle(['project', 'list', '--json'], 'project list'),
-    settle(['agent', 'list', '--json'], 'agent list'),
-    settle(['worktree', 'ps', '--json'], 'worktree ps'),
-    fetchWorkerPages(run, notes, phaseTimeout)
-  ])
+  let botsCall
+  let botsScoped = false
+  if (environmentSelector) {
+    botsCall = await settleWith(environmentSelector, ['bot', 'list', '--json'], 'bot list')
+    botsScoped = true
+  } else {
+    botsCall = await settleWith(null, ['bot', 'list', '--json'], 'bot list')
+    if (!botsCall.ok) {
+      return buildErrorSnapshot({
+        now: now(),
+        mode: 'live',
+        message: botsCall.error?.message || 'bot list 获取失败',
+        notes
+      })
+    }
+    const probe = botsCall.value
+    if (!probe || typeof probe !== 'object' || !Array.isArray(probe.bots)) {
+      notes.push('bot list 返回结构无效')
+      return buildErrorSnapshot({ now: now(), mode: 'live', message: 'bot list 返回结构无效', notes })
+    }
+    const probeBots = probe.bots.filter((bot) => bot && typeof bot === 'object')
+    const discovered = extractBotServerSelector(probeBots)
+    if (discovered) environmentSelector = discovered
+  }
+
+  const runWithEnvironment = (childArgs, opts) =>
+    run(argsForEnvironment(environmentSelector, childArgs), opts)
+
+  let projectsCall
+  let agentsCall
+  let worktreesCall
+  let workerResult
+  if (environmentSelector) {
+    const scopedProject = settleWith(environmentSelector, ['project', 'list', '--json'], 'project list')
+    const scopedAgents = settleWith(environmentSelector, ['agent', 'list', '--json'], 'agent list')
+    const scopedWorktrees = settleWith(environmentSelector, ['worktree', 'ps', '--json'], 'worktree ps')
+    const scopedWorkerPages = fetchWorkerPages(runWithEnvironment, notes, phaseTimeout)
+    if (botsScoped) {
+      ;[projectsCall, agentsCall, worktreesCall, workerResult] = await Promise.all([
+        scopedProject,
+        scopedAgents,
+        scopedWorktrees,
+        scopedWorkerPages
+      ])
+    } else {
+      ;[botsCall, projectsCall, agentsCall, worktreesCall, workerResult] = await Promise.all([
+        settleWith(environmentSelector, ['bot', 'list', '--json'], 'bot list'),
+        scopedProject,
+        scopedAgents,
+        scopedWorktrees,
+        scopedWorkerPages
+      ])
+    }
+  } else {
+    ;[projectsCall, agentsCall, worktreesCall, workerResult] = await Promise.all([
+      settleWith(null, ['project', 'list', '--json'], 'project list'),
+      settleWith(null, ['agent', 'list', '--json'], 'agent list'),
+      settleWith(null, ['worktree', 'ps', '--json'], 'worktree ps'),
+      fetchWorkerPages(runWithEnvironment, notes, phaseTimeout)
+    ])
+  }
 
   if (!botsCall.ok) {
     return buildErrorSnapshot({
@@ -825,7 +920,7 @@ export async function collectSnapshot(options = {}) {
       }
       try {
         const result = await callWithTimeout(
-          run,
+          runWithEnvironment,
           ['bot', 'chats', '--bot', name, '--all', '--json'],
           allowed
         )
@@ -890,7 +985,7 @@ export async function collectSnapshot(options = {}) {
         }
         try {
           const result = await callWithTimeout(
-            run,
+            runWithEnvironment,
             ['orchestration', 'worker-show', '--dispatch', dispatchId, '--full', '--json'],
             allowed
           )

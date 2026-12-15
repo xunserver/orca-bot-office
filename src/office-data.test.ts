@@ -17,6 +17,7 @@ import {
 import {
   buildCliInvocation,
   collectSnapshot,
+  extractBotServerSelector,
   parseCliJson,
   resolveOrcaCli,
   runOrcaJson,
@@ -1694,6 +1695,203 @@ test('keeps separate rooms for multiple managers mapped to the same project', ()
   assert.equal(roomA.workers[0].sessionId, sessionA)
   assert.equal(roomB.workers[0].sessionId, sessionB)
   assert.equal(snapshot.totals.workers, 2)
+})
+
+test('collectSnapshot follows a bot server selector across all environment-scoped CLI calls', async () => {
+  assert.equal(extractBotServerSelector([{ server: { name: 'fallback', on: '10.0.0.42' } }]), '10.0.0.42')
+  assert.equal(extractBotServerSelector([{ server: { name: '10.0.0.43' } }]), '10.0.0.43')
+  assert.equal(extractBotServerSelector([{ name: 'local-bot' }]), null)
+
+  const probeBots = [
+    ...botsFixture.map((bot) => ({
+      ...bot,
+      server: { name: '10.0.0.42', on: '10.0.0.42' }
+    })),
+    {
+      id: 'bot-local-probe',
+      name: '本地探测 项目经理',
+      agent: 'claude',
+      paused: false,
+      specialty: '仅初始本机探测返回',
+      server: { name: '10.0.0.42', on: '10.0.0.42' }
+    }
+  ]
+  const remoteShowSession = 'c1234567-1234-4123-8123-123456789abc'
+  const remoteShowDispatch = {
+    dispatchId: 'ctx-remote-show',
+    taskId: 'task-remote-show',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  }
+  const remoteWorktrees = [
+    ...worktreesFixture(),
+    worktree('wt-remote-show', 'orca-bot-office', undefined, [
+      wtAgent(remoteShowSession, IDS.pixelHome, { taskTitle: '远端补详情 worker' })
+    ])
+  ]
+  const remoteDispatches = [...dispatchesFixture(), remoteShowDispatch]
+  const calls = []
+  const run = async (args) => {
+    calls.push(args)
+    let effectiveArgs = args
+    const scoped = args[0] === '--environment'
+    if (scoped) {
+      effectiveArgs = args.slice(2)
+    } else if (args.join(' ') !== 'bot list --json') {
+      throw new Error(`unexpected unscoped CLI call: ${args.join(' ')}`)
+    }
+    const key = effectiveArgs.join(' ')
+    if (key === 'bot list --json') {
+      return scoped ? { bots: botsFixture, unreachable: [] } : { bots: probeBots, unreachable: [] }
+    }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') {
+      return {
+        agents: agentsFixture,
+        truncated: false,
+        hostScope: { hostIds: ['runtime:linux-remote'], omittedHostIds: [] }
+      }
+    }
+    if (key === 'worktree ps --json') {
+      return {
+        worktrees: remoteWorktrees,
+        truncated: false,
+        totalCount: remoteWorktrees.length,
+        hostScope: { hostIds: ['runtime:linux-remote'], omittedHostIds: [] }
+      }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return {
+        workers: remoteDispatches,
+        scope: { source: 'all' },
+        page: { total: remoteDispatches.length, hasMore: false, nextCursor: null }
+      }
+    }
+    if (key === 'orchestration worker-show --dispatch ctx-remote-show --full --json') {
+      return {
+        dispatch: {
+          id: 'ctx-remote-show',
+          assigneePaneKey: `structured-agent-session-${remoteShowSession}:pane`,
+          processIncarnation: `structured:${remoteShowSession}`,
+          creatorDispatchId: null,
+          depth: 1
+        },
+        worker: { effects: [{ kind: 'terminal', role: 'agent', sessionId: remoteShowSession }] }
+      }
+    }
+    if (effectiveArgs[0] === 'bot' && effectiveArgs[1] === 'chats') {
+      const name = effectiveArgs[effectiveArgs.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, run })
+  const joined = calls.map((call) => call.join(' '))
+  assert.equal(joined[0], 'bot list --json')
+  assert.equal(joined.filter((call) => call === 'bot list --json').length, 1)
+  for (const call of calls.slice(1)) {
+    assert.equal(call[0], '--environment')
+    assert.equal(call[1], '10.0.0.42')
+  }
+  const scoped = joined.slice(1)
+  assert.ok(scoped.includes('--environment 10.0.0.42 bot list --json'))
+  assert.ok(scoped.includes('--environment 10.0.0.42 project list --json'))
+  assert.ok(scoped.includes('--environment 10.0.0.42 agent list --json'))
+  assert.ok(scoped.includes('--environment 10.0.0.42 worktree ps --json'))
+  assert.ok(scoped.includes('--environment 10.0.0.42 orchestration worker-list --full --json'))
+  assert.ok(
+    scoped.includes('--environment 10.0.0.42 orchestration worker-show --dispatch ctx-remote-show --full --json')
+  )
+  for (const bot of botsFixture) {
+    assert.ok(
+      scoped.includes(`--environment 10.0.0.42 bot chats --bot ${bot.name} --all --json`),
+      `chats for ${bot.name} should use environment`
+    )
+  }
+  assert.equal(snapshot.source, 'live')
+  assert.equal(snapshot.projects.length, 3)
+  const pixel = snapshot.projects.find((project) => project.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 2)
+  assert.equal(pixel.counts.working, 2)
+  assert.equal(pixel.workers.some((worker) => worker.sessionId === remoteShowSession), true)
+  assert.equal(snapshot.totals.workers, 5)
+  assert.equal(snapshot.unattributed.length, 5)
+  assert.equal(snapshot.notes.some((note) => note.includes('不可达')), false)
+  assert.equal(snapshot.notes.some((note) => note.includes('省略了宿主')), false)
+})
+
+test('collectSnapshot keeps local behavior without server fields and honors environment overrides', async () => {
+  const makeRun = (calls) => async (args) => {
+    calls.push(args)
+    let effectiveArgs = args
+    if (args[0] === '--environment') effectiveArgs = args.slice(2)
+    const key = effectiveArgs.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: worktreesFixture(), truncated: false, totalCount: worktreesFixture().length, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') {
+      return {
+        workers: dispatchesFixture(),
+        scope: { source: 'all' },
+        page: { total: dispatchesFixture().length, hasMore: false, nextCursor: null }
+      }
+    }
+    if (effectiveArgs[0] === 'bot' && effectiveArgs[1] === 'chats') {
+      const name = effectiveArgs[effectiveArgs.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+
+  const localCalls = []
+  const local = await collectSnapshot({ mode: 'auto', now: () => 1000, run: makeRun(localCalls) })
+  assert.equal(local.source, 'live')
+  assert.equal(local.totals.workers, 4)
+  assert.equal(localCalls.length > 0, true)
+  for (const call of localCalls) {
+    assert.equal(call[0] === '--environment', false, `local call should not use environment: ${call.join(' ')}`)
+  }
+  assert.equal(localCalls.some((call) => call.join(' ') === 'bot list --json'), true)
+
+  const oldEnv = process.env.ORCA_BOT_OFFICE_ENVIRONMENT
+  try {
+    process.env.ORCA_BOT_OFFICE_ENVIRONMENT = 'env-var-env'
+    const optionCalls = []
+    const overridden = await collectSnapshot({
+      mode: 'auto',
+      now: () => 1000,
+      environment: 'explicit-env',
+      run: makeRun(optionCalls)
+    })
+    assert.equal(overridden.source, 'live')
+    assert.equal(optionCalls.length > 0, true)
+    for (const call of optionCalls) {
+      assert.equal(call[0], '--environment')
+      assert.equal(call[1], 'explicit-env')
+    }
+    assert.equal(optionCalls.some((call) => call.join(' ') === 'bot list --json'), false)
+
+    const envCalls = []
+    const fromEnvVar = await collectSnapshot({ mode: 'auto', now: () => 1000, run: makeRun(envCalls) })
+    assert.equal(fromEnvVar.source, 'live')
+    assert.equal(envCalls.length > 0, true)
+    for (const call of envCalls) {
+      assert.equal(call[0], '--environment')
+      assert.equal(call[1], 'env-var-env')
+    }
+  } finally {
+    if (oldEnv === undefined) delete process.env.ORCA_BOT_OFFICE_ENVIRONMENT
+    else process.env.ORCA_BOT_OFFICE_ENVIRONMENT = oldEnv
+  }
 })
 
 test('collectSnapshot treats malformed worker-list output as incomplete', async () => {
