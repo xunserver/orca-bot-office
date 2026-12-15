@@ -27,6 +27,199 @@
 
 实现时由 D1 在 `collectSnapshot` 中将项目清单与各源可用性传给 `buildSnapshot`，修改 `normalizeAgentState/mapDispatchState` 和统计函数。D2 同步修改 `requestSnapshot/sourceInfo/computeTotals`、`scene.js` 的空快照处理、`buildGMLayout/buildProjectRoom` 与 `drawGMOffice/drawProjectOffice`。空值必须在构造人物、读取计数和绘制前处理，避免出现虚构总经理、未知转零或画布异常。
 
+## T0 实测补充与 D1/D2 冻结契约
+
+> 本节为 2026-12-15 在共同基线 `dff1818` 上对当前宿主 Orca CLI 的实测结果，以及 T1 已落地、供 D2/T3/T5 共同使用的契约。它覆盖前文「先核实归属，再约定快照」中的待核项。
+
+### 实测环境与命令
+
+- 环境：linux 本机，`orca` 位于 `/home/xun/.config/orca/cli/bin/orca`，`orca --version` = `1.4.301`；`orca host list --json` 返回本机 `host.kind=local`、`host.id=local`。插件 trusted-worker 进程内 `ORCA_CLI_COMMAND`、`ORCA_CLI_BIN_DIR` 已设置。
+- 只读执行并核对：`orca bot list --json`、`orca project list --json`、`orca agent list --json`、`orca orchestration worker-list --full --json`、`orca orchestration worker-list --full --json --cursor <nextCursor>`、`orca orchestration worker-show --dispatch <id> --full --json`、`orca bot chats --bot <name> --all --json`、`orca worktree ps --json`（含 `--limit 200`）、`orca host list --json`，以上均退出 0。另用不存在的 bot/dispatch/环境参数确认失败结构（退出 1）。
+- 脱敏约定：下文用 `<home>` 代替用户主目录，长 UUID 用前缀 `…` 缩写；真实会话与派发 ID 仅用于本机对照，不写入外部请求。
+
+### 数据范围、分页与字段实测
+
+| 命令 | 顶层结构与范围 | 字段、分页、可空项 |
+| --- | --- | --- |
+| `bot list --json` | `{bots, unreachable, clients}`；当前 6 个本地 bot，`unreachable:[]`，`clients` 为远端连接器列表（当前 1 个远端 client，其 `bots:[]`）。无分页。 | 每项 `id/name/agent/paused/linked/specialty/chats`。`specialty` 会被宿主截断并以 `…` 结尾（实测长度 40/23/120/84/31/75）。`chats` 为 `{count, home}`。当前宿主统计只使用顶层 `bots`，忽略 `clients[].bots`。 |
+| `project list --json` | `{projects}`；当前 10 个项目，无分页、无 host 字段。 | 每项 `id/displayName/badgeColor/repoIcon/kind/providerIdentity/gitRemoteIdentity/sourceRepoIds/createdAt/updatedAt`。9 个 `kind:git` 有 `providerIdentity`/`gitRemoteIdentity`；文件夹项目 `repo:4cd25073-…`（`displayName:orca-bot-office`, `kind:folder`）没有这两个字段。 |
+| `agent list --json` | `{agents, truncated, hostScope}`；`hostScope={hostIds:["local"], omittedHostIds:[]}`；当前 13 条均 `hostId:local`，`truncated:false`。 | 每项 `orcaSessionId/kind/agent/state/worktreeId/workspace/hostId/paneKey/title/lastAssistantMessage/updatedAt/repo`。**没有 `parentPaneKey`**。当前 state 仅见 `working`/`done`。空结果成功时返回 `{agents:[], truncated:false, hostScope:{...}}`，不报错。 |
+| `orchestration worker-list --full --json` | `{workers, counts, page, warnings, scope}`；默认 100 条/页、最新在前；`page={limit:100,total:305,hasMore:true,nextCursor:"…"}`；带 `--cursor` 第 2 页 100 条与第 1 页无交集；`counts={active:3,reclaimable:2,released:253}`；`scope={source:"all"}`。 | 每项 `dispatchId/taskId/runId/workerState/dispatchStatus/agentTerminalHandle/terminalState/coordinatedFrom/resource/projection`。抽样两页 200 条：`workerState` = ready 3 / succeeded 182 / stopped 12 / failed 3；`projection.outcome` in_progress 3 / succeeded 182 / stopped 12 / failed 3；`projection.stage.activity` working 3 / unknown 197；`projection.liveness.verdict` live 3 / exited 185 / unverifiable 12；`terminalState` active 3 / released 164 / null 32 / reclaimable 1；`projection.parent` 全 null、`coordinatedFrom` 全 null、`projection.provider` 多数 null、`resource` 32 条缺失。 |
+| `orchestration worker-show --dispatch <id> --full --json` | `{dispatch, worker, projection, …}`；在途 worker 必有。 | `dispatch.assigneePaneKey` 形如 `structured-agent-session-<sessionUuid>:<paneId>`；`processIncarnation` 形如 `structured:<sessionUuid>`；`creatorDispatchId`/`retryOfDispatchId` 实测 null，`followUpOf` 可非 null（终端复用），`depth:1`，`hostScope={kind:"local",hostId:"local"}`。`worker.effects[]` 中 terminal 项带 `sessionId`；`worker.worktreeId` 为当前工作区。 |
+| `worktree ps --json` | `{worktrees, hostScope, totalCount, truncated, installationId}`；当前 25 个，`truncated:false`，`--limit 200` 相同；**没有游标**。 | 每项 `worktreeId/hostId/repo/path/bot/botHome/agents[]` 等。`worktree.bot` 在 bot home 与经理创建的工作区（xui、ai-rd-platform）有值，但 `orca-bot-office` 主工作区**没有 `bot` 字段**。agent 项含 `orcaSessionId/paneKey/parentPaneKey/state/agentType/taskTitle/updatedAt/...`；根会话 `parentPaneKey:null`，子 worker 会话的 `parentPaneKey` 指向经理 chat 会话。 |
+| `bot chats --bot <name> --all --json` | `{bot, chats}`；`--all` 包含历史 closed chat。 | chat 项 `id/title/lastActivityAt/lastAsked/lastSaid/home/homeOf/self/closed/reason`。Home chat 的 `id` 同时等于经理 bot home worktree 中 agent 的 `orcaSessionId`，也是 worker `parentPaneKey` 的目标。 |
+
+### 可复现的直接归属连接键
+
+1. **本地 bot 与经理房间**：`bot list.result.bots[]` 的 `id` 是房间稳定键（新契约 `project.id = "bot:<bot.id>"`）；`name` 用于分类和查询 chats。
+2. **经理 chat 集合**：对每个本地 bot 名执行 `orca bot chats --bot <name> --all --json`，取所有 chat 的 `id`。Home chat id 与经理 bot home 的 `orcaSessionId` 相互验证。
+3. **在途 worker 集合**：用 `worker-list --full` 的 `page.nextCursor` 逐页取完；仅保留当前宿主（`projection.host.kind=local` 且 id 在 `hostScope.hostIds`）且任务/派发仍在途（`workerState` 为 ready/running 或 `dispatchStatus=dispatched` 或 `projection.outcome=in_progress`）的记录。**终态优先**：`workerState` 为 succeeded/stopped/failed、`dispatchStatus` 为 completed/failed 或 `projection.outcome` 已结束时，即使 `terminalState=active` 也排除；`terminalState` 仅为进程资源状态，不能推翻任务终态。
+4. **派发 → worker 会话**：`resource.endpointIncarnation` = `structured:<sessionUuid>`。缺失时调用 `worker-show --dispatch <id> --full --json`，依次读取 `dispatch.processIncarnation`、`dispatch.assigneePaneKey`、`worker.effects[kind=terminal].sessionId`。
+5. **worker 会话 → 直接上级 chat**：在 `worktree ps` 的 agent 项中按 `orcaSessionId`（或 `paneKey`）匹配，取 `parentPaneKey`（格式 `structured-agent-session-<parentUuid>:<paneId>`，提取 `<parentUuid>`）。该 uuid 必须命中第 2 步的经理/GM/其他 bot chat id 集合。
+6. **一致性校验**：若该工作区有 `bot` 字段，必须与 parent chat 所属 bot 名一致；不一致标冲突、不归属。若 parent uuid 是另一个 worker 会话 → 视为间接下属；若 parentPaneKey 空、目标不在 chat 集合或会话不在 worktree ps → 无法确认归属。若 `worker-show` 的 `creatorDispatchId` 非空、`depth>1` 或 `projection.parent` 非空，也按间接派发排除。
+7. **状态**：优先 `projection.stage.activity`（working/blocked/waiting/idle），缺失时用 `agent list` / worktree agent 的同 `orcaSessionId` state 补充；仍不能确定则 `unknown`，不得回落 `idle`。已结束派发即使 agent 仍在 working 也不计入在岗。
+8. **项目元数据**：用经理 bot 名与 `specialty` 中的项目标识（如 `github:xunserver/ai-rd-platform`、`orca-bot-office`）与 `project list` 的 `id`、`displayName`、`providerIdentity.repo`、`owner/repo`、`gitRemoteIdentity` 等字段匹配；同分/多项目命中视为归属不明，`projectId:null` + note。同一项目可关联多位经理，房间仍按各自 bot id 分开、worker 按 parent chat 分别归属。
+9. **去重与合并**：以 `session:<sessionUuid>` 为人员键（无会话标识时用 `dispatch:<dispatchId>`）；同一会话的多条在途派发合并并只计一次，`agent list` 仅按会话 id 补状态，不按项目路径或同名加人。
+
+### 实测样本与反例（脱敏）
+
+**直属样本 A（像素办公室，追加 bug 回归）**
+- `bot list`：`{id:"bot-a5b8…", name:"像素办公室 项目经理", specialty:"负责像素办公室插件项目 orca-bot-office（本地目录 <home>/Project/orca-bot-office，Orca 项目…"}`；`project list`：`{id:"repo:4cd25073-…", displayName:"orca-bot-office", kind:"folder"}`。
+- `bot chats --all`：`{id:"90f51bc5-41d1-4114-8712-d5949dfd489a", title:"Home", home:true, closed:false}`。
+- `worker-list --full`：`{dispatchId:"ctx_911f82719a91", workerState:"ready", dispatchStatus:"dispatched", terminalState:"active", coordinatedFrom:null, resource:{endpointIncarnation:"structured:9370c70d-7f7e-42eb-9c02-d381d102013a", worktreeId:"4cd25073-…::<home>/Project/orca-bot-office"}, projection:{parent:null, host:{kind:"local",id:"local"}, stage:{activity:"working"}, outcome:"in_progress", liveness:{verdict:"live"}}}`。
+- `worktree ps`：`orca-bot-office` 工作区 `bot` 字段缺失；agent `{orcaSessionId:"9370c70d-…", parentPaneKey:"structured-agent-session-90f51bc5-…:<pane>", state:"working", taskTitle:"开发 T0+T1：数据采集与统计"}`。bot home 工作区 `folder:…` 的 `bot:"像素办公室 项目经理"`、agent session `90f51bc5-…`。
+- 结论：`endpointIncarnation` → session `9370c70d…` → `parentPaneKey` → chat `90f51bc5…` → **像素办公室 项目经理房间**，不是总经理 `helpers`。旧实现 `193ab2d` 只用文本别名匹配，`extractAliases` 未得到 `orca-bot-office`，导致该 worker 落入 helpers；T1 已用同场景夹具回归覆盖。
+
+**直属样本 B（xui，非 Home chat）**
+- `ctx_824d684684c9`：`endpointIncarnation=structured:0203860a-…`；所属工作区 `bot:"xui 项目经理"`；worktree agent `parentPaneKey=structured-agent-session-b018c532-…`；`b018c532…` 出现在 `bot chats --bot "xui 项目经理" --all` 中（非 Home，标题含 P4）。两路证据一致 → xui 项目经理。
+
+**直属样本 C（研发平台，不同 Run）**
+- `ctx_ee408558a9cb`：`endpointIncarnation=structured:2200fc05-…`；`parentPaneKey` 指向 `24362231…`（研发平台 项目经理 Home chat）；worktree `bot:"研发平台 项目经理"` 一致。其 Run 与经理所在 Run 不同，说明归属键是 parent chat，不是 Run 绑定。
+
+**应排除记录**
+- 历史结束：`ctx_64159505087f`（`workerState:succeeded`, `dispatchStatus:completed`, `terminalState:released`）与 `ctx_7d3ef9682a87`（succeeded，`terminalState:null`/`liveness:unverifiable`）即使 parent 指向经理也不计入在岗；测试另覆盖 succeeded/stopped 但 `terminalState:active` 的反例。
+- 总经理直属：总经理 Home chat `86e4f571…` 与像素办公室 Home `90f51bc5…` 不同；只有 parent chat 命中总经理 chat id 的 worker 进入 `helpers`（总经办专项位），当前实测无此类 worker（`helpers:[]`）。
+- 助理：个人助理 Home chat `c6bc8b22…`；其直属 worker 归 `unattributed`（reason `other bot parent`），不计入项目或专项位。
+- 间接下属/无证据：parent 指向另一 worker 会话、缺失 worktree 记录、缺失会话标识、unknown parent、worktree `bot` 与 parent 冲突均进入 `unattributed` 并写入 notes，不分配到任何房间。
+- 跨宿主：当前样本均为 local；合成 `projection.host.kind=remote`、`hostId` 不在 `hostScope` 的记录被排除并提示；`bot list.clients[].bots` 不纳入当前宿主统计。
+- 同名冲突：重复 bot 名/chat id 同属多 bot/worktree.bot 与 parent 不一致时，不归属并在 notes 说明。
+- T1 实测当前快照（2026-12-15 只读冒烟）：`source:live`，4 间经理室（xui 1、研发平台 3、像素办公室 1、xunserver 0）、共 5 名在途 worker、`helpers:0`、`unattributed:0`，总经理 `working`；像素办公室 worker 标题「开发 T0+T1：数据采集与统计」。
+
+### 空值与失败结构
+
+- CLI 失败统一为退出 1 的 JSON：`{id, ok:false, error:{code,message,data?}, _meta}`。实测：`bot chats --bot <不存在>` → `invalid_argument: No bot named …`；`worker-show --dispatch <不存在>` → `dispatch_not_found: Worker Dispatch … was not found.`；未知子命令/未知 `--environment` → `invalid_argument`。
+- `runOrcaJson` 将非零退出、`ok:false`、空输出、无法解析 JSON 统一转为 `Error`；退出但结构缺字段由 collector 按源校验为失败（如 `bot list` 缺 `bots` 数组、`worker-list` 缺 `workers` 数组）。
+- 成功空结果：`agent list` 为 `{agents:[],truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]}}`；`worker-list --full --terminal-state retained` 为 `{workers:[],counts:{active:3,reclaimable:2,released:253},page:{limit:100,total:0,hasMore:false,nextCursor:null},scope:{source:"all"}}`。`bot list`/`project list` 的空数组形态未在不改动宿主的情况下实测，实现按 `{bots:[],unreachable:[],clients:[]}` / `{projects:[]}` 视为成功空，不视为失败。
+
+### T0 阻塞与待核项
+
+- `worktree ps` 无游标，只有 `truncated`/`totalCount`；截断或多宿主遗漏时无法证明完整。实现按完整性不足处理（受影响项目 `totalWorkers/counts:null` + note）。当前 25 条 `truncated:false`，更大规模待 T5 复核。
+- `parentPaneKey` 仅对 structured chat-session worker 实测有效；terminal agent 或宿主未上报的会话可能无 `parentPaneKey`/不在 worktree ps。此类 worker 按无法确认排除并标 `unattributed`，需 T5 在桌面环境用终端型 worker 复核。
+- `worker-list.projection.parent` 与 `coordinatedFrom` 实测全 null，直接归属必须依赖 `worktree ps + bot chats`；`worker-show.creatorDispatchId` 仅在缺少会话标识时按需查询，若宿主对间接派发不填该字段，间接判断覆盖范围有限（需 T5 受控派发复核）。
+- `bot list.clients[].bots` 当前为空且 `unreachable:[]`；无法不改动宿主验证远端 bot 形态。实现只取顶层 `bots` 并忽略 clients，若未来顶层混入远端 bot 需重新核验。
+- `project list` 文件夹项目无 provider/git 身份；bot `specialty` 被截断时可能无法匹配→`projectId:null` + note，不影响直属归属与人数。
+- 只读限制：不能新建/删除 bot 或触发跨宿主 worker；这些场景由 T1 受控夹具覆盖，真实增删留待 T5。
+
+### D1/D2 冻结快照契约（schemaVersion 2）
+
+请求保持 `office.snapshot`，入参 `{mode: "auto" | "sample"}`（其他值按 auto），返回单份快照；`projects` 始终为数组。
+
+顶层字段：
+
+```
+{
+  schemaVersion: 2,
+  generatedAt: number,
+  source: "live" | "partial" | "sample" | "error",
+  mode: "live" | "sample",
+  error: string | null,
+  notes: string[],
+  generalManager: Person | null,
+  projects: Project[],
+  helpers: Worker[],        // 仅可证实的总经理直属/专项在途 worker
+  extras: Person[],         // 其他 bot（助理等），永不计入 worker 人数
+  unattributed: Worker[],   // 无法确认直接归属的在途 worker，带 reason
+  totals: Totals
+}
+```
+
+- `source`：`live` 所有关键源成功且归属数据完整；`partial` 任一源失败/截断/分页不完整/经理 chats 缺失/辅助详情失败（个别 `unattributed` 属策略排除，不单独把 live 变为 partial，但会写 note）；`error` `bot list` 关键失败或入口异常，返回错误快照而不是示例；`sample` 仅手动 `mode=sample`。
+- `generalManager`：缺少总经理 bot 时为 `null`，禁止虚构占位，禁止自动回退示例。
+- `helpers`：只放 parent chat 可证实的总经理直属在途 worker；`unattributed` 不得进入 helpers 或任何房间。`extras` 只放其他 bot。
+- `unattributed` 项包含 Worker 字段与 `reason`，可选值：`other bot parent`、`indirect parent worker`、`indirect dispatch`、`unknown parent session`、`no parent session`、`session not found in worktree ps`、`worktree bot conflict`、`ambiguous parent chat`、`worktree ps unavailable`、`missing session id`、`attribution conflict`。不参与 `totals` 人数汇总。
+
+`Project`：
+
+```
+{
+  id: "bot:<botId>" | "manager:<name>",   // 本地 bot id 稳定键；不随索引/改名变化
+  botId: string | null,
+  name: string,                // 经理 bot 推导的项目显示名
+  managerName: string,
+  projectId: string | null,    // 匹配 project list 的 id；歧义/缺失为 null
+  projectName: string | null,  // project list displayName
+  repo: string | null,
+  aliases: string[],
+  manager: Person,
+  workers: Worker[],           // 最多存 12 条，按状态优先级排序
+  totalWorkers: number | null, // 不可核定时为 null，禁止写 0
+  overflow: number | null,     // 存储溢出；totalWorkers 为 null 时为 null
+  counts: Counts | null,       // 不可核定时整体为 null
+  countsError: string | null,
+  sample: false
+}
+```
+
+- `Counts = { working, blocked, waiting, idle, done, unknown, total }`，全部为数字；live 只统计在途且直属经理的 worker，历史 done 不计入（`done` 保留字段恒为 0）。状态未知但在岗可确认者计入 `unknown`。
+- 计数不可核定的条件：`worker-list` 不完整、`worktree ps` 不可用/截断、该经理 chats 不可用或 bot 重名；此时 `totalWorkers/counts/overflow` 全为 `null`，`countsError` 写原因，`workers` 仅保留已确认归属的观察值（可能为空）。
+- 真实零人（源完整、无在途 worker）为 `totalWorkers:0`、`counts` 全 0、`workers:[]`。
+- 未展开数由 D2 按实际可见人物计算：`totalWorkers - visibleInstances.length`；`totalWorkers` 为 `null` 时不计算差额、不显示为 0。
+
+`Worker`：
+
+```
+{
+  id: "worker:<sessionUuid>" | "worker:<dispatchId>",
+  dispatchId: string,
+  dispatchIds: string[],       // 同一会话合并的在途派发
+  sessionId: string | null,
+  parentSessionId: string | null,
+  parentPaneKey: string | null,
+  title: string,
+  role: "dev" | "review" | "test" | "plan" | "worker",
+  state: "working" | "blocked" | "waiting" | "idle" | "done" | "unknown",
+  agent: string | null,
+  liveness: string | null,
+  updatedAt: number | null,
+  kind: "dispatch",
+  sample: false
+}
+```
+
+`Person`：
+
+```
+{
+  name, state: "working" | "blocked" | "waiting" | "idle" | "done" | "unknown",
+  agent: string | null, paused: boolean,
+  chats: number, totalChats: number, lastActivityAt: number | null,
+  specialty: string, sample: boolean
+}
+```
+
+- 经理/GM/其他 bot 无会话或状态无法识别时 state 为 `unknown`，不得推断为 `idle`。
+
+`Totals`：
+
+```
+{
+  projects: number, managers: number,
+  workers: number | null,
+  working: number | null, blocked: number | null, waiting: number | null,
+  idle: number | null, done: number | null, unknown: number | null,
+  helpers: number, extras: number, unattributed: number
+}
+```
+
+- 所有项目 `counts` 可核定时，worker 与各状态字段为数字之和；任一项目为 `null` 时这些字段统一为 `null`；`projects/managers/helpers/extras/unattributed` 始终为数字。
+
+`error` 快照：`source:"error"`、`mode` 保留请求值、`error` 为错误摘要、`notes` 含原因、`generalManager:null`、`projects/helpers/extras/unattributed` 为空数组、worker 相关 totals 为 `null`。不得包含 `sample:true` 内容。
+
+`sample` 快照：同 schemaVersion，`source/mode:"sample"`、`generalManager` 非空、项目 `sample:true`、notes 醒目标注；仅由手动 `mode=sample` 返回，实时失败绝不自动切入。
+
+**D2 消费约束**：`generalManager:null` 时不画虚构总经理；`totalWorkers/counts:null` 显示未知而非 0/空房；`unattributed` 不在任何房间或总经办专项位绘制；`helpers` 仅绘制可证实 GM 直属人员；`unknown` 状态使用独立标签，不落空闲；`source` 四态与 `error/notes` 驱动来源徽标和过期提示；示例与实时隔离、迟到响应按代次丢弃、30 秒自动更新。
+
+### T1 实现与验证记录
+
+- 实现提交：`3782ecd`（分支 `feat/data-t1`，基线 `dff1818`），修改 `src/worker.mjs`、`src/collector.mjs`、`src/office-data.mjs`、`src/office-data.test.ts`；未改动面板/场景文件与 `shots/`。
+- 采集：并行查 `bot list`、`project list`、`agent list`、`worktree ps`、分页 `worker-list --full`；按 bot 查询 `bot chats --all`（并发 4，超过 50 个 bot 标 partial）；缺少会话标识的在途 worker 按需 `worker-show --full`。超时保持单源 7 秒、chats/worker-show 5 秒；失败不抛给面板而是产出 `partial/error` 快照。
+- 验证（2026-12-15，分支提交后）：
+  - `node .orca/tools/x/y/z/cli/index.js plugin test . --json`：原 11 项测试替换为 28 项，28/28 通过（覆盖 T0 归属链、像素办公室回归、分页、>10 经理、多经理同项目、空/部分/失败/示例、入口异常）。
+  - `orca plugin validate . --json`：退出 0，`valid:true`，`errors:[]`。
+  - `orca plugin check . --json`：退出 0，`valid:true`，`errors:[]`。
+  - `orca plugin test . --json`：仍退出 1，`ERR_MODULE_NOT_FOUND` 缺少 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（headless 环境阻塞，与文档前文一致；本地资源副本测试已通过）。
+  - 真实只读冒烟：`collectSnapshot({mode:'auto'})` 返回 `source:live`，4 间经理室、5 名在途 worker，像素办公室 worker 正确归属。
+
 ## 任务与合入顺序
 
 建议复用协调会话做规划确认、集成和验收记录。开发会话共三名，包含专职修复。以下文件范围均为后续任务。
