@@ -277,7 +277,7 @@ function projectTokens(project) {
 function tokenMatches(haystack, token) {
   if (!token) return false
   if (!/^[\x00-\x7f]+$/.test(token)) return haystack.includes(token)
-  const pattern = new RegExp(`(^|[^a-z0-9_-])${escapeRegExp(token)}($|[^a-z0-9_-])`)
+  const pattern = new RegExp(`(^|[^a-z0-9_-])${escapeRegExp(token)}($|[^a-z0-9_/-])`)
   return pattern.test(haystack)
 }
 

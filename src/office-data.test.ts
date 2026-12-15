@@ -414,6 +414,47 @@ test('matches managers to project list entries and reports ambiguous matches', (
   assert.equal(duplicateSameId.ambiguous, false)
 })
 
+test('does not treat another repo owner segment as a competing project match', () => {
+  const realLikeProjects = [
+    {
+      id: 'github:xunserver/xunserver',
+      displayName: 'xunserver',
+      kind: 'git',
+      providerIdentity: { provider: 'github', owner: 'xunserver', repo: 'xunserver' },
+      gitRemoteIdentity: { canonicalKey: 'github.com/xunserver/xunserver' }
+    },
+    ...projectsFixture,
+    {
+      id: 'github:xunserver/yui',
+      displayName: 'yui',
+      kind: 'git',
+      providerIdentity: { provider: 'github', owner: 'xunserver', repo: 'yui' },
+      gitRemoteIdentity: { canonicalKey: 'github.com/xunserver/yui' }
+    }
+  ]
+  const rd = matchManagerProject(
+    {
+      managerName: '研发平台 项目经理',
+      bot: {
+        specialty:
+          '负责 AI 原生统一研发平台（项目名：研发平台；项目标识：github:xunserver/ai-rd-platform，待初始化）从需求到上线的交付。'
+      }
+    },
+    realLikeProjects
+  )
+  assert.equal(rd.project?.id, 'github:xunserver/ai-rd-platform')
+  assert.equal(rd.ambiguous, false)
+  const yui = matchManagerProject(
+    {
+      managerName: 'yui 项目经理',
+      bot: { specialty: '负责 yui 项目（项目标识 github:xunserver/yui，待初始化）交付。' }
+    },
+    realLikeProjects
+  )
+  assert.equal(yui.project?.id, 'github:xunserver/yui')
+  assert.equal(yui.ambiguous, false)
+})
+
 test('summarizes bot chats', () => {
   const summary = summarizeChats({
     chats: [
