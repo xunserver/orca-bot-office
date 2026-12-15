@@ -1,19 +1,47 @@
 // @ts-nocheck -- the runtime modules are plain ESM; these tests run through `orca plugin test`.
 import { assert, test } from 'orca/testing'
 import {
+  buildErrorSnapshot,
   buildSampleSnapshot,
   buildSnapshot,
   classifyBots,
   extractAliases,
+  isInFlightDispatch,
   mapDispatchState,
+  matchManagerProject,
   matchProject,
+  normalizeAgentState,
   summarizeChats
 } from './office-data.mjs'
 import { collectSnapshot, parseCliJson, resolveOrcaCli } from './collector.mjs'
+import { createOfficeSnapshotHandler, default as activate } from './worker.mjs'
+
+const IDS = {
+  gm: '44444444-4444-4444-8444-444444444444',
+  xuiHome: '22222222-2222-4222-8222-222222222222',
+  xuiP4: '22222222-2222-4222-8222-222222222223',
+  xuiOld: '22222222-2222-4222-8222-222222222229',
+  rdHome: '33333333-3333-4333-8333-333333333333',
+  pixelHome: '11111111-1111-4111-8111-111111111111',
+  assistantHome: '55555555-5555-4555-8555-555555555555',
+  pixelWorker: 'a1111111-1111-4111-8111-111111111111',
+  xuiWorker: 'a2222222-2222-4222-8222-222222222222',
+  rdWorker: 'a3333333-3333-4333-8333-333333333333',
+  rdUnknown: 'a3333334-3333-4333-8333-333333333334',
+  gmWorker: 'a4444444-4444-4444-8444-444444444444',
+  assistantWorker: 'a5555555-5555-4555-8555-555555555555',
+  indirectWorker: 'a6666666-6666-4666-8666-666666666666',
+  orphanWorker: 'a7777777-7777-4777-8777-777777777777',
+  conflictWorker: 'a8888888-8888-4888-8888-888888888888',
+  histWorker: 'a9999999-9999-4999-8999-999999999999',
+  indirectDispatchWorker: 'a1212121-1212-4121-8121-121212121212',
+  remoteWorker: 'a0000000-0000-4000-8000-000000000000',
+  unknownParent: 'b7777777-7777-4777-8777-777777777777'
+}
 
 const botsFixture = [
   {
-    id: 'gm',
+    id: 'bot-gm',
     name: '总经理',
     agent: 'claude',
     paused: false,
@@ -21,15 +49,7 @@ const botsFixture = [
     chats: { count: 1 }
   },
   {
-    id: 'rd',
-    name: '研发平台 项目经理',
-    agent: 'claude',
-    paused: false,
-    specialty: '负责 AI 原生统一研发平台（项目名：研发平台；项目标识：github:xunserver/ai-rd-platform）从需求到上线的交付。',
-    chats: { count: 1 }
-  },
-  {
-    id: 'xui',
+    id: 'bot-xui',
     name: 'xui 项目经理',
     agent: 'claude',
     paused: false,
@@ -37,7 +57,24 @@ const botsFixture = [
     chats: { count: 3 }
   },
   {
-    id: 'assistant',
+    id: 'bot-rd',
+    name: '研发平台 项目经理',
+    agent: 'claude',
+    paused: false,
+    specialty:
+      '负责 AI 原生统一研发平台（项目名：研发平台；项目标识：github:xunserver/ai-rd-platform）从需求到上线的交付。',
+    chats: { count: 1 }
+  },
+  {
+    id: 'bot-pixel',
+    name: '像素办公室 项目经理',
+    agent: 'claude',
+    paused: false,
+    specialty: '负责像素办公室插件项目 orca-bot-office（本地目录 /home/xun/Project/orca-bot-office，Orca 项目…',
+    chats: { count: 1 }
+  },
+  {
+    id: 'bot-assistant',
     name: '个人助理',
     agent: 'claude',
     paused: false,
@@ -46,15 +83,278 @@ const botsFixture = [
   }
 ]
 
+const projectsFixture = [
+  {
+    id: 'github:xunserver/xui',
+    displayName: 'xui',
+    kind: 'git',
+    providerIdentity: { provider: 'github', owner: 'xunserver', repo: 'xui' },
+    gitRemoteIdentity: { canonicalKey: 'github.com/xunserver/xui' }
+  },
+  {
+    id: 'github:xunserver/ai-rd-platform',
+    displayName: 'ai-rd-platform',
+    kind: 'git',
+    providerIdentity: { provider: 'github', owner: 'xunserver', repo: 'ai-rd-platform' },
+    gitRemoteIdentity: { canonicalKey: 'github.com/xunserver/ai-rd-platform' }
+  },
+  {
+    id: 'repo:4cd25073-1255-47fe-9c43-d98b8884585d',
+    displayName: 'orca-bot-office',
+    kind: 'folder',
+    sourceRepoIds: ['4cd25073-1255-47fe-9c43-d98b8884585d']
+  }
+]
+
+const chatsFixture = {
+  总经理: {
+    bot: '总经理',
+    chats: [{ id: IDS.gm, title: 'Home', closed: false, lastActivityAt: 700 }]
+  },
+  'xui 项目经理': {
+    bot: 'xui 项目经理',
+    chats: [
+      { id: IDS.xuiHome, title: 'Home', closed: false, lastActivityAt: 800 },
+      { id: IDS.xuiP4, title: 'P4', closed: false, lastActivityAt: 1000 },
+      { id: IDS.xuiOld, title: '旧会话', closed: true, lastActivityAt: 100 }
+    ]
+  },
+  '研发平台 项目经理': {
+    bot: '研发平台 项目经理',
+    chats: [{ id: IDS.rdHome, title: 'Home', closed: false, lastActivityAt: 500 }]
+  },
+  '像素办公室 项目经理': {
+    bot: '像素办公室 项目经理',
+    chats: [{ id: IDS.pixelHome, title: 'Home', closed: false, lastActivityAt: 900 }]
+  },
+  个人助理: {
+    bot: '个人助理',
+    chats: [{ id: IDS.assistantHome, title: 'Home', closed: false, lastActivityAt: 600 }]
+  }
+}
+
+const agentsFixture = [
+  {
+    orcaSessionId: IDS.pixelHome,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'done',
+    workspace: '像素办公室 项目经理',
+    title: '像素办公室 项目经理',
+    updatedAt: 1100
+  },
+  {
+    orcaSessionId: IDS.xuiHome,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'working',
+    workspace: 'xui 项目经理',
+    title: 'xui 项目经理',
+    updatedAt: 1200
+  },
+  {
+    orcaSessionId: IDS.rdHome,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'done',
+    workspace: '研发平台 项目经理',
+    title: '研发平台 项目经理',
+    updatedAt: 1300
+  },
+  {
+    orcaSessionId: IDS.gm,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'working',
+    workspace: '总经理',
+    title: '总经理',
+    updatedAt: 1400
+  },
+  {
+    orcaSessionId: IDS.assistantHome,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'done',
+    workspace: '个人助理',
+    title: '个人助理',
+    updatedAt: 1500
+  },
+  {
+    orcaSessionId: IDS.xuiWorker,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'working',
+    repo: 'xui',
+    workspace: 'xui-p4-grid-terminal',
+    title: 'P4 统一修复',
+    updatedAt: 2000
+  },
+  {
+    orcaSessionId: IDS.rdWorker,
+    hostId: 'local',
+    agent: 'claude',
+    state: 'working',
+    repo: 'ai-rd-platform',
+    workspace: 'req-1-v1-t04',
+    title: 'T10 提交库',
+    updatedAt: 2100
+  }
+]
+
+function wtAgent(sessionId, parentSessionId, { state = 'working', taskTitle = 'worker', updatedAt = 1000 } = {}) {
+  return {
+    orcaSessionId: sessionId,
+    paneKey: `structured-agent-session-${sessionId}:pane`,
+    parentPaneKey: parentSessionId ? `structured-agent-session-${parentSessionId}:parentpane` : null,
+    state,
+    taskTitle,
+    updatedAt
+  }
+}
+
+function worktree(worktreeId, repo, bot, agents, hostId = 'local') {
+  return { worktreeId, hostId, repo, bot, agents }
+}
+
+function worktreesFixture() {
+  return [
+    worktree('4cd25073::/home/xun/Project/orca-bot-office', 'orca-bot-office', undefined, [
+      wtAgent(IDS.pixelWorker, IDS.pixelHome, { taskTitle: '开发 T0+T1：数据采集与统计' }),
+      wtAgent(IDS.gmWorker, IDS.gm, { taskTitle: '专项 worker · 像素办公室' }),
+      wtAgent(IDS.assistantWorker, IDS.assistantHome, { taskTitle: '助理 worker' }),
+      wtAgent(IDS.indirectWorker, IDS.pixelWorker, { taskTitle: '间接 worker' }),
+      wtAgent(IDS.orphanWorker, IDS.unknownParent, { taskTitle: '孤儿 worker' }),
+      wtAgent(IDS.histWorker, IDS.pixelHome, { state: 'done', taskTitle: '历史完成 worker' }),
+      wtAgent(IDS.indirectDispatchWorker, IDS.pixelHome, { taskTitle: '间接派发 worker' })
+    ]),
+    worktree('c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal', 'xui', 'xui 项目经理', [
+      wtAgent(IDS.xuiWorker, IDS.xuiP4, { taskTitle: 'P4 统一修复' })
+    ]),
+    worktree('31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04', 'ai-rd-platform', '研发平台 项目经理', [
+      wtAgent(IDS.rdWorker, IDS.rdHome, { taskTitle: 'T10 提交库' }),
+      wtAgent(IDS.rdUnknown, IDS.rdHome, { state: 'done', taskTitle: '未知状态 worker' })
+    ]),
+    worktree('31215f6d::/home/xun/Project/ai-rd-platform', 'ai-rd-platform', '研发平台 项目经理', [
+      wtAgent(IDS.conflictWorker, IDS.xuiHome, { taskTitle: '冲突 worker' })
+    ])
+  ]
+}
+
+function activeDispatch(id, sessionId, overrides = {}) {
+  const {
+    activity = 'working',
+    parent = null,
+    host = { kind: 'local', id: 'local' },
+    worktreeId = '4cd25073::/home/xun/Project/orca-bot-office',
+    extra = {}
+  } = overrides
+  return {
+    dispatchId: id,
+    taskId: `task-${id}`,
+    runId: 'run-test',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    coordinatedFrom: null,
+    resource: {
+      endpointIncarnation: `structured:${sessionId}`,
+      worktreeId
+    },
+    projection: {
+      role: 'worker',
+      parent,
+      provider: { id: 'claude' },
+      host,
+      workspace: { id: worktreeId },
+      stage: { worker: 'ready', dispatch: 'dispatched', detail: 'input_accepted', activity },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    },
+    ...extra
+  }
+}
+
+function dispatchesFixture() {
+  return [
+    activeDispatch('ctx-pixel', IDS.pixelWorker),
+    activeDispatch('ctx-xui', IDS.xuiWorker, {
+      worktreeId: 'c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal'
+    }),
+    activeDispatch('ctx-rd', IDS.rdWorker, {
+      activity: 'unknown',
+      worktreeId: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04'
+    }),
+    activeDispatch('ctx-rd-unknown', IDS.rdUnknown, {
+      activity: 'unknown',
+      worktreeId: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04'
+    }),
+    activeDispatch('ctx-gm-helper', IDS.gmWorker),
+    activeDispatch('ctx-assistant', IDS.assistantWorker),
+    activeDispatch('ctx-indirect', IDS.indirectWorker),
+    activeDispatch('ctx-orphan', IDS.orphanWorker),
+    activeDispatch('ctx-conflict', IDS.conflictWorker, {
+      worktreeId: '31215f6d::/home/xun/Project/ai-rd-platform'
+    }),
+    activeDispatch('ctx-parented', IDS.indirectDispatchWorker, { parent: 'ctx-parent-dispatch' }),
+    activeDispatch('ctx-remote', IDS.remoteWorker, {
+      host: { kind: 'remote', id: 'remote-1' },
+      worktreeId: 'remote::/remote/work'
+    }),
+    {
+      dispatchId: 'ctx-hist-done',
+      taskId: 'task-hist',
+      workerState: 'succeeded',
+      dispatchStatus: 'completed',
+      terminalState: 'active',
+      resource: { endpointIncarnation: `structured:${IDS.histWorker}` },
+      projection: {
+        parent: null,
+        host: { kind: 'local', id: 'local' },
+        stage: { worker: 'succeeded', dispatch: 'completed', activity: 'working' },
+        outcome: 'succeeded',
+        liveness: { verdict: 'live' }
+      }
+    },
+    {
+      dispatchId: 'ctx-stopped',
+      taskId: 'task-stopped',
+      workerState: 'stopped',
+      dispatchStatus: 'failed',
+      terminalState: 'active',
+      projection: {
+        parent: null,
+        host: { kind: 'local', id: 'local' },
+        stage: { worker: 'stopped', dispatch: 'failed', activity: 'unknown' },
+        outcome: 'stopped',
+        liveness: { verdict: 'live' }
+      }
+    }
+  ]
+}
+
+function rawFixture(overrides = {}) {
+  return {
+    now: 10_000,
+    bots: botsFixture,
+    projectList: projectsFixture,
+    agents: agentsFixture,
+    dispatches: dispatchesFixture(),
+    worktrees: worktreesFixture(),
+    chatsByBot: chatsFixture,
+    hostIds: ['local'],
+    ...overrides
+  }
+}
+
 test('classifies the general manager, project managers and extra bots', () => {
   const { gm, managers, others } = classifyBots(botsFixture)
   assert.equal(gm?.name, '总经理')
   assert.deepEqual(
     managers.map((m) => m.projectName),
-    ['研发平台', 'xui']
+    ['xui', '研发平台', '像素办公室']
   )
-  assert.ok(managers[0].aliases.includes('ai-rd-platform'))
-  assert.ok(managers[0].aliases.includes('研发平台'))
+  assert.equal(managers[0].botId, 'bot-xui')
+  assert.ok(managers[1].aliases.includes('ai-rd-platform'))
   assert.deepEqual(others.map((b) => b.name), ['个人助理'])
 })
 
@@ -68,6 +368,23 @@ test('extracts aliases from specialty and matches project paths', () => {
   assert.equal(matchProject('/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04', projects)?.id, 'rd')
   assert.equal(matchProject('/home/xun/orca/workspaces/xui/xui-p4-grid-terminal', projects)?.id, 'xui')
   assert.equal(matchProject('/home/xun/orca/workspaces/xunserver/review-151', projects), null)
+})
+
+test('matches managers to project list entries and reports ambiguous matches', () => {
+  const pixel = { managerName: '像素办公室 项目经理', bot: botsFixture[3] }
+  assert.equal(matchManagerProject(pixel, projectsFixture).project?.id, 'repo:4cd25073-1255-47fe-9c43-d98b8884585d')
+  assert.equal(matchManagerProject(pixel, projectsFixture).project?.displayName, 'orca-bot-office')
+  const xui = { managerName: 'xui 项目经理', bot: botsFixture[1] }
+  assert.equal(matchManagerProject(xui, projectsFixture).project?.id, 'github:xunserver/xui')
+  const rd = { managerName: '研发平台 项目经理', bot: botsFixture[2] }
+  assert.equal(matchManagerProject(rd, projectsFixture).project?.id, 'github:xunserver/ai-rd-platform')
+  const duplicateProjects = [
+    { id: 'a', displayName: '同名项目', kind: 'git' },
+    { id: 'b', displayName: '同名项目', kind: 'git' }
+  ]
+  const ambiguous = matchManagerProject({ managerName: '同名项目 项目经理', bot: { specialty: '同名项目' } }, duplicateProjects)
+  assert.equal(ambiguous.project, null)
+  assert.equal(ambiguous.ambiguous, true)
 })
 
 test('summarizes bot chats', () => {
@@ -84,8 +401,9 @@ test('summarizes bot chats', () => {
   assert.equal(summary.latestTitle, 'P4')
 })
 
-test('maps orchestration dispatch states', () => {
+test('maps dispatch states and treats terminal task states as ended even with active terminals', () => {
   assert.equal(mapDispatchState({ state: 'ready', outcome: 'in_progress', liveness: 'live' }), 'working')
+  assert.equal(mapDispatchState({ state: 'ready', outcome: 'in_progress' }), 'unknown')
   assert.equal(mapDispatchState({ state: 'succeeded', liveness: 'exited' }), 'done')
   assert.equal(mapDispatchState({ state: 'stopped', liveness: 'exited' }), 'idle')
   assert.equal(mapDispatchState({ state: 'failed' }), 'blocked')
@@ -93,150 +411,337 @@ test('maps orchestration dispatch states', () => {
     mapDispatchState({ state: 'ready', outcome: 'in_progress', liveness: 'live', terminalState: 'active' }),
     'working'
   )
+  assert.equal(normalizeAgentState('working'), 'working')
+  assert.equal(normalizeAgentState('weird'), 'unknown')
+  assert.equal(isInFlightDispatch({ workerState: 'ready', dispatchStatus: 'dispatched' }), true)
+  assert.equal(isInFlightDispatch({ workerState: 'succeeded', dispatchStatus: 'completed', terminalState: 'active' }), false)
+  assert.equal(isInFlightDispatch({ workerState: 'stopped', dispatchStatus: 'failed', terminalState: 'active' }), false)
+  assert.equal(
+    isInFlightDispatch({
+      workerState: 'ready',
+      dispatchStatus: 'dispatched',
+      projection: { outcome: 'succeeded' }
+    }),
+    false
+  )
 })
 
-test('builds a snapshot from live bots, agents, dispatches and chats', () => {
-  const snapshot = buildSnapshot({
-    now: 10_000,
-    bots: botsFixture,
-    agents: [
-      {
-        orcaSessionId: 's-gm',
-        agent: 'claude',
-        state: 'done',
-        workspace: '总经理',
-        title: '总经理',
-        updatedAt: 100
-      },
-      {
-        orcaSessionId: 's-xui-mgr',
-        agent: 'claude',
-        state: 'working',
-        workspace: 'xui 项目经理',
-        title: 'xui 项目经理',
-        updatedAt: 300
-      },
-      {
-        orcaSessionId: 's-rd-worker',
-        agent: 'claude',
-        state: 'working',
-        repo: 'ai-rd-platform',
-        workspace: 'req-1-v1',
-        worktreeId: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1',
-        title: '角色：开发 worker（会话 A）',
-        updatedAt: 400
-      },
-      {
-        orcaSessionId: 's-xui-worker',
-        agent: 'claude',
-        state: 'working',
-        repo: 'xui',
-        workspace: 'xui-p4-grid-terminal',
-        worktreeId: 'c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal',
-        title: 'P4 独立评审 需求验收',
-        updatedAt: 500
-      },
-      {
-        orcaSessionId: 's-office-worker',
-        agent: 'claude',
-        state: 'working',
-        repo: 'orca-bot-office',
-        workspace: 'orca-bot-office',
-        title: '开发 Orca 像素办公室插件',
-        updatedAt: 600
-      },
-      {
-        orcaSessionId: 's-assistant',
-        agent: 'claude',
-        state: 'done',
-        workspace: '个人助理',
-        title: '个人助理',
-        updatedAt: 650
-      }
-    ],
-    dispatches: [
-      {
-        dispatchId: 'd-xui-live',
-        state: 'ready',
-        outcome: 'in_progress',
-        liveness: 'live',
-        terminalState: 'active',
-        workspace: 'c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal'
-      },
-      {
-        dispatchId: 'd-xui-done',
-        state: 'succeeded',
-        liveness: 'exited',
-        workspace: 'c0ace401::/home/xun/orca/workspaces/xui/xui-p2-code-review'
-      },
-      {
-        dispatchId: 'd-rd-done',
-        state: 'succeeded',
-        liveness: 'exited',
-        workspace: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1'
-      },
-      {
-        dispatchId: 'd-office',
-        state: 'ready',
-        outcome: 'in_progress',
-        liveness: 'live',
-        workspace: '4cd25073::/home/xun/Project/orca-bot-office'
-      }
-    ],
-    chatsByBot: {
-      总经理: { chats: [{ title: 'Home', closed: false, lastActivityAt: 700 }] },
-      'xui 项目经理': {
-        chats: [
-          { title: 'Home', closed: false, lastActivityAt: 800 },
-          { title: 'P4', closed: true, lastActivityAt: 900 },
-          { title: 'P4 review', closed: false, lastActivityAt: 850 }
-        ]
-      },
-      '研发平台 项目经理': { chats: [{ title: 'Home', closed: false, lastActivityAt: 500 }] }
-    }
-  })
+test('builds a live snapshot with direct attribution, exclusions and the pixel office regression', () => {
+  const snapshot = buildSnapshot(rawFixture())
 
+  assert.equal(snapshot.schemaVersion, 2)
   assert.equal(snapshot.source, 'live')
-  assert.equal(snapshot.projects.length, 2)
+  assert.equal(snapshot.mode, 'live')
+  assert.equal(snapshot.error, null)
+  assert.equal(snapshot.projects.length, 3)
+  assert.equal(snapshot.generalManager?.name, '总经理')
+  assert.equal(snapshot.generalManager?.state, 'working')
+  assert.equal(snapshot.extras.length, 1)
+  assert.equal(snapshot.extras[0].name, '个人助理')
+  assert.equal(snapshot.extras[0].state, 'done')
 
-  const rd = snapshot.projects.find((p) => p.name === '研发平台')
-  assert.ok(rd)
-  assert.equal(rd.managerName, '研发平台 项目经理')
-  assert.equal(rd.manager.state, 'idle')
-  assert.equal(rd.counts.working, 1)
-  assert.equal(rd.counts.done, 1)
-  assert.equal(rd.totalWorkers, 2)
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.ok(pixel)
+  assert.equal(pixel.id, 'bot:bot-pixel')
+  assert.equal(pixel.managerName, '像素办公室 项目经理')
+  assert.equal(pixel.projectId, 'repo:4cd25073-1255-47fe-9c43-d98b8884585d')
+  assert.equal(pixel.projectName, 'orca-bot-office')
+  assert.equal(pixel.manager.state, 'done')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.counts.working, 1)
+  assert.equal(pixel.workers.length, 1)
+  assert.equal(pixel.workers[0].sessionId, IDS.pixelWorker)
+  assert.match(pixel.workers[0].title, /T0\+T1/)
+  assert.ok(!snapshot.helpers.some((worker) => worker.sessionId === IDS.pixelWorker))
 
   const xui = snapshot.projects.find((p) => p.name === 'xui')
   assert.ok(xui)
+  assert.equal(xui.projectId, 'github:xunserver/xui')
   assert.equal(xui.manager.state, 'working')
   assert.equal(xui.manager.chats, 2)
   assert.equal(xui.manager.totalChats, 3)
-  assert.equal(xui.manager.lastActivityAt, 900)
-  assert.equal(xui.counts.working, 1, 'live dispatch must not double-count the live worker agent')
-  assert.equal(xui.counts.done, 1)
-  assert.equal(xui.totalWorkers, 2)
+  assert.equal(xui.manager.lastActivityAt, 1200)
+  assert.equal(xui.totalWorkers, 1)
+  assert.equal(xui.counts.working, 1)
 
-  assert.equal(snapshot.generalManager.name, '总经理')
-  assert.equal(snapshot.generalManager.state, 'idle')
-  assert.equal(snapshot.generalManager.chats, 1)
-  assert.equal(snapshot.extras.length, 1)
-  assert.equal(snapshot.extras[0].name, '个人助理')
+  const rd = snapshot.projects.find((p) => p.name === '研发平台')
+  assert.ok(rd)
+  assert.equal(rd.projectId, 'github:xunserver/ai-rd-platform')
+  assert.equal(rd.manager.state, 'done')
+  assert.equal(rd.totalWorkers, 2)
+  assert.equal(rd.counts.working, 1)
+  assert.equal(rd.counts.unknown, 1)
+  assert.equal(rd.workers.find((w) => w.sessionId === IDS.rdUnknown)?.state, 'unknown')
+
   assert.equal(snapshot.helpers.length, 1)
-  assert.match(snapshot.helpers[0].title, /像素办公室/)
+  assert.equal(snapshot.helpers[0].sessionId, IDS.gmWorker)
+  assert.equal(snapshot.unattributed.length, 5)
+  const reasons = new Set(snapshot.unattributed.map((worker) => worker.reason))
+  assert.ok(reasons.has('other bot parent'))
+  assert.ok(reasons.has('indirect parent worker'))
+  assert.ok(reasons.has('unknown parent session'))
+  assert.ok(reasons.has('worktree bot conflict'))
+  assert.ok(reasons.has('indirect dispatch'))
+  assert.ok(!snapshot.projects.some((p) => p.workers.some((w) => w.sessionId === IDS.conflictWorker)))
+  assert.ok(!snapshot.projects.some((p) => p.workers.some((w) => w.sessionId === IDS.assistantWorker)))
+  assert.ok(!snapshot.projects.some((p) => p.workers.some((w) => w.sessionId === IDS.histWorker)))
+  assert.ok(!snapshot.projects.some((p) => p.workers.some((w) => w.sessionId === IDS.remoteWorker)))
+
+  assert.equal(snapshot.totals.projects, 3)
+  assert.equal(snapshot.totals.managers, 3)
   assert.equal(snapshot.totals.workers, 4)
-  assert.equal(snapshot.totals.working, 2)
+  assert.equal(snapshot.totals.working, 3)
+  assert.equal(snapshot.totals.unknown, 1)
+  assert.equal(snapshot.totals.helpers, 1)
+  assert.equal(snapshot.totals.extras, 1)
+  assert.equal(snapshot.totals.unattributed, 5)
+  assert.ok(snapshot.notes.some((note) => note.includes('无法确认直接归属')))
+  assert.ok(snapshot.notes.some((note) => note.includes('非当前宿主')))
 })
 
-test('sample snapshot always contains the GM and populated project offices', () => {
+test('deduplicates the same session across dispatches and merges agent state', () => {
+  const raw = rawFixture({
+    dispatches: [
+      activeDispatch('ctx-pixel', IDS.pixelWorker, { activity: 'unknown' }),
+      activeDispatch('ctx-pixel-retry', IDS.pixelWorker, { activity: 'working' })
+    ]
+  })
+  const snapshot = buildSnapshot(raw)
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.counts.working, 1)
+  assert.equal(pixel.workers.length, 1)
+  assert.deepEqual(pixel.workers[0].dispatchIds.sort(), ['ctx-pixel', 'ctx-pixel-retry'])
+  assert.ok(snapshot.notes.some((note) => note.includes('同一会话')))
+})
+
+test('supports worker-show enrichment when a dispatch lacks resource endpoint identity', () => {
+  const sessionId = 'a3131313-1313-4313-8313-131313131313'
+  const raw = rawFixture({
+    dispatches: [
+      {
+        dispatchId: 'ctx-show',
+        workerState: 'ready',
+        dispatchStatus: 'dispatched',
+        terminalState: 'active',
+        projection: {
+          parent: null,
+          host: { kind: 'local', id: 'local' },
+          stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+          outcome: 'in_progress',
+          liveness: { verdict: 'live' }
+        }
+      }
+    ],
+    worktrees: [
+      worktree('wt-show', 'orca-bot-office', undefined, [wtAgent(sessionId, IDS.pixelHome, { taskTitle: '补详情 worker' })])
+    ],
+    workerShows: {
+      'ctx-show': {
+        dispatch: {
+          id: 'ctx-show',
+          assigneePaneKey: `structured-agent-session-${sessionId}:pane`,
+          processIncarnation: `structured:${sessionId}`,
+          creatorDispatchId: null,
+          depth: 1
+        },
+        worker: { effects: [{ kind: 'terminal', role: 'agent', sessionId }] }
+      }
+    }
+  })
+  const snapshot = buildSnapshot(raw)
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.workers[0].sessionId, sessionId)
+  assert.equal(pixel.workers[0].state, 'working')
+})
+
+test('keeps rooms with zero workers distinct from unknown counts', () => {
+  const snapshot = buildSnapshot(
+    rawFixture({
+      dispatches: [],
+      workersIncomplete: false
+    })
+  )
+  assert.equal(snapshot.source, 'live')
+  assert.equal(snapshot.projects.length, 3)
+  for (const project of snapshot.projects) {
+    assert.equal(project.sample, false)
+    assert.equal(project.totalWorkers, 0)
+    assert.equal(project.workers.length, 0)
+    assert.deepEqual(project.counts, {
+      working: 0,
+      blocked: 0,
+      waiting: 0,
+      idle: 0,
+      done: 0,
+      unknown: 0,
+      total: 0
+    })
+  }
+  assert.equal(snapshot.totals.workers, 0)
+  assert.equal(snapshot.helpers.length, 0)
+})
+
+test('marks counts unknown for affected managers when chats fail, and globally when worker or worktree sources fail', () => {
+  const chats = { ...chatsFixture }
+  delete chats['xui 项目经理']
+  const partialChats = buildSnapshot(
+    rawFixture({ chatsByBot: chats, failedChatBots: ['xui 项目经理'], source: 'partial' })
+  )
+  assert.equal(partialChats.source, 'partial')
+  const xui = partialChats.projects.find((p) => p.name === 'xui')
+  assert.equal(xui.totalWorkers, null)
+  assert.equal(xui.counts, null)
+  assert.equal(xui.countsError, 'chats 不可用')
+  const rd = partialChats.projects.find((p) => p.name === '研发平台')
+  assert.equal(rd.totalWorkers, 2)
+  assert.equal(partialChats.totals.workers, null)
+  assert.equal(partialChats.totals.working, null)
+  assert.ok(partialChats.notes.some((note) => note.includes('xui 项目经理') && note.includes('不可核定')))
+
+  const incompleteWorkers = buildSnapshot(rawFixture({ workersIncomplete: true }))
+  assert.equal(incompleteWorkers.source, 'partial')
+  assert.ok(incompleteWorkers.projects.every((p) => p.totalWorkers === null && p.counts === null))
+  assert.equal(incompleteWorkers.totals.workers, null)
+
+  const incompleteWorktrees = buildSnapshot(rawFixture({ worktreesIncomplete: true }))
+  assert.equal(incompleteWorktrees.source, 'partial')
+  assert.ok(incompleteWorktrees.projects.every((p) => p.totalWorkers === null && p.counts === null))
+  assert.equal(incompleteWorktrees.totals.workers, null)
+  assert.equal(incompleteWorktrees.unattributed.length, 10)
+})
+
+test('keeps counts numeric when only agent states are unavailable', () => {
+  const snapshot = buildSnapshot(rawFixture({ agents: [], agentsFailed: true }))
+  assert.equal(snapshot.source, 'partial')
+  assert.equal(snapshot.generalManager?.state, 'unknown')
+  assert.ok(snapshot.projects.every((p) => p.manager.state === 'unknown'))
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.counts.working, 1)
+  const rd = snapshot.projects.find((p) => p.name === '研发平台')
+  assert.equal(rd.totalWorkers, 2)
+  assert.equal(rd.counts.unknown, 1)
+  assert.ok(snapshot.notes.some((note) => note.includes('agent list')))
+})
+
+test('handles missing general manager, only general manager, empty project list and project list failure', () => {
+  const noGmBots = botsFixture.filter((bot) => bot.name !== '总经理')
+  const noGmChats = { ...chatsFixture }
+  delete noGmChats['总经理']
+  const noGm = buildSnapshot(rawFixture({ bots: noGmBots, chatsByBot: noGmChats }))
+  assert.equal(noGm.generalManager, null)
+  assert.equal(noGm.projects.length, 3)
+  assert.ok(noGm.notes.some((note) => note.includes('未发现总经理')))
+  assert.equal(noGm.helpers.length, 0)
+  assert.ok(noGm.unattributed.some((worker) => worker.sessionId === IDS.gmWorker))
+
+  const onlyGm = buildSnapshot(
+    rawFixture({
+      bots: [botsFixture[0]],
+      chatsByBot: { 总经理: chatsFixture['总经理'] },
+      projectList: [],
+      dispatches: [],
+      worktrees: [],
+      agents: agentsFixture.filter((agent) => agent.orcaSessionId === IDS.gm)
+    })
+  )
+  assert.equal(onlyGm.source, 'live')
+  assert.equal(onlyGm.generalManager?.name, '总经理')
+  assert.equal(onlyGm.projects.length, 0)
+  assert.equal(onlyGm.totals.workers, 0)
+  assert.ok(onlyGm.notes.some((note) => note.includes('未发现项目经理')))
+
+  const emptyProjects = buildSnapshot(rawFixture({ projectList: [] }))
+  assert.equal(emptyProjects.source, 'live')
+  assert.equal(emptyProjects.projects.length, 3)
+  assert.ok(emptyProjects.projects.every((p) => p.projectId === null))
+  assert.ok(emptyProjects.notes.some((note) => note.includes('项目列表为空')))
+  assert.equal(emptyProjects.projects.find((p) => p.name === '像素办公室').totalWorkers, 1)
+
+  const failedProjects = buildSnapshot(rawFixture({ projectList: [], projectListFailed: true }))
+  assert.equal(failedProjects.source, 'partial')
+  assert.ok(failedProjects.projects.every((p) => p.projectId === null))
+  assert.equal(failedProjects.projects.find((p) => p.name === '像素办公室').totalWorkers, 1)
+  assert.ok(failedProjects.notes.some((note) => note.includes('project list')))
+})
+
+test('flags ambiguous project names and duplicate bot names', () => {
+  const duplicateProjects = [
+    { id: 'dup-1', displayName: 'xui', kind: 'git' },
+    { id: 'dup-2', displayName: 'xui', kind: 'git' }
+  ]
+  const snapshot = buildSnapshot(rawFixture({ projectList: duplicateProjects }))
+  const xui = snapshot.projects.find((p) => p.name === 'xui')
+  assert.equal(xui.projectId, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('项目归属不明')))
+  assert.equal(xui.totalWorkers, 1)
+
+  const duplicateBots = [...botsFixture, { ...botsFixture[1], id: 'bot-xui-2' }]
+  const dupSnapshot = buildSnapshot(
+    rawFixture({ bots: duplicateBots, projectList: projectsFixture })
+  )
+  assert.ok(dupSnapshot.notes.some((note) => note.includes('重名 bot')))
+  assert.ok(dupSnapshot.projects.filter((p) => p.name === 'xui').every((p) => p.counts === null))
+})
+
+test('caps stored workers at 12 while keeping the full count and overflow', () => {
+  const workers = []
+  const agents = [...agentsFixture]
+  const dispatches = []
+  const worktreeAgents = []
+  for (let index = 0; index < 13; index += 1) {
+    const sessionId = `c0000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+    worktreeAgents.push(wtAgent(sessionId, IDS.pixelHome, { taskTitle: `开发 worker ${index}` }))
+    dispatches.push(activeDispatch(`ctx-many-${index}`, sessionId))
+    agents.push({ orcaSessionId: sessionId, hostId: 'local', agent: 'claude', state: 'working', title: `开发 worker ${index}` })
+  }
+  const snapshot = buildSnapshot(
+    rawFixture({
+      dispatches,
+      agents,
+      worktrees: [worktree('wt-many', 'orca-bot-office', undefined, worktreeAgents)]
+    })
+  )
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 13)
+  assert.equal(pixel.counts.total, 13)
+  assert.equal(pixel.workers.length, 12)
+  assert.equal(pixel.overflow, 1)
+  assert.equal(snapshot.totals.workers, 13)
+})
+
+test('sample snapshot always contains the GM, populated project offices and schema fields', () => {
   const sample = buildSampleSnapshot(123_456)
   assert.equal(sample.source, 'sample')
+  assert.equal(sample.schemaVersion, 2)
+  assert.equal(sample.mode, 'sample')
+  assert.equal(sample.error, null)
   assert.equal(sample.generalManager.name, '总经理')
   assert.ok(sample.projects.length >= 3)
   assert.ok(sample.projects.every((p) => p.manager.name.endsWith('项目经理')))
   assert.ok(sample.projects.every((p) => p.workers.length >= 4))
+  assert.deepEqual(sample.unattributed, [])
+  for (const project of sample.projects) {
+    assert.equal(project.counts.unknown, 0)
+    assert.equal(project.countsError, null)
+  }
   const states = new Set(sample.projects.flatMap((p) => p.workers.map((w) => w.state)))
   for (const state of ['working', 'waiting', 'idle', 'done']) assert.ok(states.has(state), `missing ${state}`)
+})
+
+test('error snapshot represents a failed read without sample fallback', () => {
+  const snapshot = buildErrorSnapshot({ now: 500, message: 'orca CLI unavailable' })
+  assert.equal(snapshot.source, 'error')
+  assert.equal(snapshot.generatedAt, 500)
+  assert.equal(snapshot.generalManager, null)
+  assert.deepEqual(snapshot.projects, [])
+  assert.deepEqual(snapshot.helpers, [])
+  assert.deepEqual(snapshot.unattributed, [])
+  assert.equal(snapshot.totals.workers, null)
+  assert.equal(snapshot.totals.working, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('orca CLI unavailable')))
 })
 
 test('collectSnapshot skips CLI calls in sample mode', async () => {
@@ -255,55 +760,89 @@ test('collectSnapshot skips CLI calls in sample mode', async () => {
   assert.match(snapshot.notes[0], /示例数据/)
 })
 
-test('collectSnapshot falls back to sample data when CLI calls fail', async () => {
-  const snapshot = await collectSnapshot({
-    mode: 'auto',
-    now: () => 500,
-    run: async () => {
-      throw new Error('orca CLI unavailable')
-    }
-  })
-  assert.equal(snapshot.source, 'sample')
-  assert.ok(snapshot.notes.some((note) => note.includes('实时数据不可用')))
-  assert.ok(snapshot.projects.length >= 3)
+test('collectSnapshot returns an error snapshot when bot list fails or is malformed', async () => {
+  let logArgs = null
+  for (const mode of ['throw', 'malformed']) {
+    const snapshot = await collectSnapshot({
+      mode: 'auto',
+      now: () => 500,
+      run: async (args) => {
+        const key = args.join(' ')
+        if (key === 'bot list --json') {
+          if (mode === 'throw') throw new Error('orca CLI unavailable')
+          return { unexpected: true }
+        }
+        if (key === 'project list --json') return { projects: [] }
+        if (key === 'agent list --json') return { agents: [], hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+        if (key === 'worktree ps --json') return { worktrees: [], hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+        if (key.startsWith('orchestration worker-list')) {
+          return { workers: [], page: { hasMore: false, nextCursor: null } }
+        }
+        if (args[0] === 'bot' && args[1] === 'chats') return { chats: [] }
+        throw new Error(`unexpected orca args: ${key}`)
+      }
+    })
+    logArgs = snapshot
+    assert.equal(snapshot.source, 'error')
+    assert.equal(snapshot.generalManager, null)
+    assert.deepEqual(snapshot.projects, [])
+    assert.equal(snapshot.totals.workers, null)
+    assert.ok(snapshot.notes.some((note) => note.includes('读取失败')))
+    assert.ok(!snapshot.projects.some((project) => project.sample))
+  }
+  assert.ok(logArgs)
 })
 
-test('collectSnapshot assembles live data from the orca CLI', async () => {
+test('collectSnapshot treats empty bot list as successful empty data', async () => {
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: [], unreachable: [], clients: [] }
+    if (key === 'project list --json') return { projects: [] }
+    if (key === 'agent list --json') return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key.startsWith('orchestration worker-list')) {
+      return { workers: [], page: { hasMore: false, nextCursor: null } }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 1000, run })
+  assert.equal(snapshot.source, 'live')
+  assert.equal(snapshot.generalManager, null)
+  assert.deepEqual(snapshot.projects, [])
+  assert.equal(snapshot.totals.workers, 0)
+  assert.ok(snapshot.notes.includes('bot 列表为空'))
+})
+
+test('collectSnapshot assembles live data with project list, worktree ps and paginated worker list', async () => {
   const calls = []
   const run = async (args) => {
     calls.push(args.join(' '))
     const key = args.join(' ')
     if (key === 'bot list --json') return { bots: botsFixture }
-    if (key === 'agent list --json') {
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: worktreesFixture(), truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') {
+      const all = dispatchesFixture()
       return {
-        agents: [
-          {
-            orcaSessionId: 's1',
-            agent: 'claude',
-            state: 'working',
-            repo: 'xui',
-            workspace: 'xui-p4-grid-terminal',
-            title: '开发 worker · DataGrid',
-            updatedAt: 1000
-          }
-        ]
+        workers: all.slice(0, 6),
+        page: { limit: 6, total: all.length, hasMore: true, nextCursor: 'cursor-2' },
+        counts: { active: 11, reclaimable: 0, released: 2 },
+        scope: { source: 'all' }
       }
     }
-    if (key === 'orchestration worker-list --json') {
+    if (key === 'orchestration worker-list --full --json --cursor cursor-2') {
+      const all = dispatchesFixture()
       return {
-        workers: [
-          {
-            dispatchId: 'd1',
-            state: 'succeeded',
-            liveness: 'exited',
-            workspace: 'c0::/home/xun/orca/workspaces/xui/xui-p3-desktop'
-          }
-        ]
+        workers: all.slice(6),
+        page: { limit: 6, total: all.length, hasMore: false, nextCursor: null },
+        counts: { active: 11, reclaimable: 0, released: 2 },
+        scope: { source: 'all' }
       }
     }
     if (args[0] === 'bot' && args[1] === 'chats') {
       const name = args[args.indexOf('--bot') + 1]
-      return { bot: name, chats: [{ title: 'Home', closed: false, lastActivityAt: 2000 }] }
+      return chatsFixture[name] || { bot: name, chats: [] }
     }
     throw new Error(`unexpected orca args: ${key}`)
   }
@@ -311,27 +850,299 @@ test('collectSnapshot assembles live data from the orca CLI', async () => {
   const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, run })
   assert.equal(snapshot.source, 'live')
   assert.equal(snapshot.mode, 'live')
-  assert.equal(snapshot.projects.length, 2)
-  const xui = snapshot.projects.find((p) => p.name === 'xui')
-  assert.equal(xui.counts.working, 1)
-  assert.equal(xui.counts.done, 1)
-  assert.ok(calls.includes('bot chats --bot xui 项目经理 --all --json'))
-  assert.ok(calls.includes('bot chats --bot 总经理 --all --json'))
+  assert.equal(snapshot.projects.length, 3)
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.workers[0].sessionId, IDS.pixelWorker)
+  const rd = snapshot.projects.find((p) => p.name === '研发平台')
+  assert.equal(rd.totalWorkers, 2)
+  assert.equal(rd.counts.unknown, 1)
+  assert.equal(snapshot.helpers.length, 1)
+  assert.equal(snapshot.unattributed.length, 5)
+  assert.ok(calls.includes('project list --json'))
+  assert.ok(calls.includes('worktree ps --json'))
+  assert.ok(calls.includes('orchestration worker-list --full --json'))
+  assert.ok(calls.includes('orchestration worker-list --full --json --cursor cursor-2'))
+  for (const bot of botsFixture) assert.ok(calls.includes(`bot chats --bot ${bot.name} --all --json`))
 })
 
-test('collectSnapshot marks partial metadata when one source fails', async () => {
+test('collectSnapshot marks partial metadata and unknown counts when sources fail differently', async () => {
+  const baseRun = (overrides = {}) => async (args) => {
+    const key = args.join(' ')
+    if (overrides[key]) return overrides[key](args)
+    if (key === 'bot list --json') return { bots: botsFixture }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: worktreesFixture(), truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') {
+      const all = dispatchesFixture()
+      return { workers: all, page: { hasMore: false, nextCursor: null } }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+
+  const agentsFail = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: baseRun({ 'agent list --json': () => { throw new Error('agent list failed') } })
+  })
+  assert.equal(agentsFail.source, 'partial')
+  assert.ok(agentsFail.notes.some((note) => note.includes('agent list 获取失败')))
+  assert.equal(agentsFail.projects.find((p) => p.name === '像素办公室').totalWorkers, 1)
+  assert.equal(agentsFail.projects.find((p) => p.name === 'xui').manager.state, 'unknown')
+
+  const chatsFail = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: baseRun({
+      'bot chats --bot xui 项目经理 --all --json': () => {
+        throw new Error('chats denied')
+      }
+    })
+  })
+  assert.equal(chatsFail.source, 'partial')
+  assert.equal(chatsFail.projects.find((p) => p.name === 'xui').totalWorkers, null)
+  assert.equal(chatsFail.projects.find((p) => p.name === '像素办公室').totalWorkers, 1)
+  assert.equal(chatsFail.totals.workers, null)
+  assert.ok(chatsFail.notes.some((note) => note.includes('xui 项目经理 的 chats 获取失败')))
+
+  const pageFail = await collectSnapshot({
+    mode: 'auto',
+    now: () => 3000,
+    run: baseRun({
+      'orchestration worker-list --full --json': () => ({
+        workers: dispatchesFixture().slice(0, 2),
+        page: { hasMore: true, nextCursor: 'cursor-2' }
+      }),
+      'orchestration worker-list --full --json --cursor cursor-2': () => {
+        throw new Error('network timeout')
+      }
+    })
+  })
+  assert.equal(pageFail.source, 'partial')
+  assert.ok(pageFail.projects.every((p) => p.totalWorkers === null && p.counts === null))
+  assert.equal(pageFail.totals.workers, null)
+  assert.ok(pageFail.notes.some((note) => note.includes('worker-list 第 2 页获取失败')))
+})
+
+test('collectSnapshot uses worker-show when a dispatch lacks a session identity', async () => {
+  const sessionId = 'a3131313-1313-4313-8313-131313131313'
+  const calls = []
+  const dispatch = {
+    dispatchId: 'ctx-show',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  }
   const run = async (args) => {
+    calls.push(args.join(' '))
     const key = args.join(' ')
     if (key === 'bot list --json') return { bots: botsFixture }
-    if (key === 'agent list --json') throw new Error('agent list failed')
-    if (key === 'orchestration worker-list --json') return { workers: [] }
-    if (args[0] === 'bot' && args[1] === 'chats') return { chats: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') {
+      return {
+        worktrees: [worktree('wt-show', 'orca-bot-office', undefined, [wtAgent(sessionId, IDS.pixelHome, { taskTitle: '补详情 worker' })])],
+        truncated: false,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return { workers: [dispatch], page: { hasMore: false, nextCursor: null } }
+    }
+    if (key === `orchestration worker-show --dispatch ctx-show --full --json`) {
+      return {
+        dispatch: {
+          id: 'ctx-show',
+          assigneePaneKey: `structured-agent-session-${sessionId}:pane`,
+          processIncarnation: `structured:${sessionId}`,
+          creatorDispatchId: null,
+          depth: 1
+        },
+        worker: { effects: [{ kind: 'terminal', role: 'agent', sessionId }] }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
     throw new Error(`unexpected orca args: ${key}`)
   }
   const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, run })
-  assert.equal(snapshot.source, 'partial')
-  assert.ok(snapshot.notes.some((note) => note.includes('agent list 获取失败')))
+  assert.equal(snapshot.source, 'live')
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.workers[0].sessionId, sessionId)
+  assert.ok(calls.includes('orchestration worker-show --dispatch ctx-show --full --json'))
+})
+
+test('office.snapshot handler catches exceptions and returns an error snapshot instead of sample data', async () => {
+  const logs = []
+  const handler = createOfficeSnapshotHandler({
+    collect: async () => {
+      throw new Error('collector exploded')
+    },
+    now: () => 777,
+    log: (message) => logs.push(message)
+  })
+  const snapshot = await handler({ mode: 'auto' })
+  assert.equal(snapshot.source, 'error')
+  assert.equal(snapshot.generatedAt, 777)
+  assert.equal(snapshot.mode, 'live')
+  assert.equal(snapshot.generalManager, null)
+  assert.deepEqual(snapshot.projects, [])
+  assert.equal(snapshot.totals.workers, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('collector exploded')))
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /collector exploded/)
+
+  const seen = []
+  const sampleHandler = createOfficeSnapshotHandler({
+    collect: async (options) => {
+      seen.push(options.mode)
+      return buildSampleSnapshot(1)
+    }
+  })
+  const sample = await sampleHandler({ mode: 'sample' })
+  assert.equal(sample.source, 'sample')
+  assert.deepEqual(seen, ['sample'])
+})
+
+test('activate registers the office.snapshot panel handler', () => {
+  let registeredId = null
+  let registeredHandler = null
+  activate({
+    panels: {
+      handle(id, handler) {
+        registeredId = id
+        registeredHandler = handler
+      }
+    },
+    log() {}
+  })
+  assert.equal(registeredId, 'office.snapshot')
+  assert.equal(typeof registeredHandler, 'function')
+})
+
+test('handles more than ten project managers without dropping chats', async () => {
+  const bots = []
+  const projects = []
+  const chatsByBot = {}
+  const managerNames = []
+  for (let index = 0; index < 11; index += 1) {
+    const name = `p${index} 项目经理`
+    managerNames.push(name)
+    const chatId = `d0000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+    bots.push({
+      id: `bot-p${index}`,
+      name,
+      agent: 'claude',
+      paused: false,
+      specialty: `负责 project-${index} 的项目交付。`
+    })
+    projects.push({
+      id: `github:xun/project-${index}`,
+      displayName: `project-${index}`,
+      kind: 'git',
+      providerIdentity: { provider: 'github', owner: 'xun', repo: `project-${index}` }
+    })
+    chatsByBot[name] = { bot: name, chats: [{ id: chatId, title: 'Home', closed: false, lastActivityAt: 100 }] }
+  }
+  const chatCalls = []
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots }
+    if (key === 'project list --json') return { projects }
+    if (key === 'agent list --json') return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key.startsWith('orchestration worker-list')) return { workers: [], page: { hasMore: false, nextCursor: null } }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      chatCalls.push(name)
+      return chatsByBot[name]
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 5000, run })
+  assert.equal(snapshot.source, 'live')
+  assert.equal(snapshot.projects.length, 11)
+  assert.equal(chatCalls.length, 11)
+  for (const name of managerNames) assert.ok(chatCalls.includes(name))
+  assert.ok(snapshot.projects.every((project) => project.projectId && project.totalWorkers === 0))
+})
+
+test('keeps separate rooms for multiple managers mapped to the same project', () => {
+  const chatA = 'e1111111-1111-4111-8111-111111111111'
+  const chatB = 'e2222222-2222-4222-8222-222222222222'
+  const sessionA = 'e1111111-1111-4111-8111-111111111112'
+  const sessionB = 'e2222222-2222-4222-8222-222222222223'
+  const bots = [
+    { id: 'bot-xui-a', name: 'xui 项目经理', agent: 'claude', specialty: '负责 xui 交付。' },
+    { id: 'bot-xui-b', name: 'xui 二期 项目经理', agent: 'claude', specialty: '负责 xui 二期交付。' }
+  ]
+  const snapshot = buildSnapshot({
+    now: 1000,
+    bots,
+    projectList: projectsFixture,
+    agents: [],
+    chatsByBot: {
+      'xui 项目经理': { chats: [{ id: chatA, title: 'Home', closed: false, lastActivityAt: 200 }] },
+      'xui 二期 项目经理': { chats: [{ id: chatB, title: 'Home', closed: false, lastActivityAt: 300 }] }
+    },
+    worktrees: [
+      worktree('wt-a', 'xui', 'xui 项目经理', [wtAgent(sessionA, chatA, { taskTitle: '开发 A' })]),
+      worktree('wt-b', 'xui', 'xui 二期 项目经理', [wtAgent(sessionB, chatB, { taskTitle: '开发 B' })])
+    ],
+    dispatches: [
+      activeDispatch('ctx-a', sessionA),
+      activeDispatch('ctx-b', sessionB)
+    ],
+    hostIds: ['local']
+  })
+  assert.equal(snapshot.source, 'live')
   assert.equal(snapshot.projects.length, 2)
+  const roomA = snapshot.projects.find((p) => p.id === 'bot:bot-xui-a')
+  const roomB = snapshot.projects.find((p) => p.id === 'bot:bot-xui-b')
+  assert.ok(roomA && roomB)
+  assert.equal(roomA.projectId, 'github:xunserver/xui')
+  assert.equal(roomB.projectId, 'github:xunserver/xui')
+  assert.equal(roomA.totalWorkers, 1)
+  assert.equal(roomB.totalWorkers, 1)
+  assert.equal(roomA.workers[0].sessionId, sessionA)
+  assert.equal(roomB.workers[0].sessionId, sessionB)
+  assert.equal(snapshot.totals.workers, 2)
+})
+
+test('collectSnapshot treats malformed worker-list output as incomplete', async () => {
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: worktreesFixture(), truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') return { workers: 'bad-shape' }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 5000, run })
+  assert.equal(snapshot.source, 'partial')
+  assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.equal(snapshot.totals.workers, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('worker-list 返回结构无效')))
 })
 
 test('CLI helpers parse JSON and resolve a custom command', () => {
@@ -340,4 +1151,18 @@ test('CLI helpers parse JSON and resolve a custom command', () => {
     result: { a: 1 }
   })
   assert.equal(resolveOrcaCli({ ORCA_CLI_COMMAND: process.execPath, HOME: '/tmp' }), process.execPath)
+  let emptyError = null
+  try {
+    parseCliJson('   ')
+  } catch (error) {
+    emptyError = error
+  }
+  assert.ok(emptyError && /为空/.test(emptyError.message))
+  let badJsonError = null
+  try {
+    parseCliJson('not-json-at-all')
+  } catch (error) {
+    badJsonError = error
+  }
+  assert.ok(badJsonError && /非 JSON/.test(badJsonError.message))
 })

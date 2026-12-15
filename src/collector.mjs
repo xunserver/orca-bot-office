@@ -2,7 +2,20 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildSampleSnapshot, buildSnapshot, classifyBots, clip } from './office-data.mjs'
+import {
+  buildErrorSnapshot,
+  buildSampleSnapshot,
+  buildSnapshot,
+  clip,
+  extractDispatchSessionId,
+  isInFlightDispatch
+} from './office-data.mjs'
+
+const MAX_WORKER_PAGES = 20
+const MAX_CHAT_BOTS = 50
+const MAX_WORKER_SHOWS = 20
+const MAX_SHOW_CONCURRENCY = 4
+const MAX_CHAT_CONCURRENCY = 4
 
 export function resolveOrcaCli(env = process.env) {
   const home = env.HOME || os.homedir()
@@ -41,7 +54,7 @@ export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } =
     execFile(
       cli,
       args,
-      { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
+      { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
           const detail = clip(String(stderr || '').trim() || error.message, 180)
@@ -65,6 +78,98 @@ export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } =
   })
 }
 
+function dedupeWorkers(workers) {
+  const seen = new Set()
+  const result = []
+  let duplicateCount = 0
+  for (let index = 0; index < workers.length; index += 1) {
+    const worker = workers[index]
+    if (!worker || typeof worker !== 'object') continue
+    const key = String(worker.dispatchId || worker.taskId || '').trim() || `anonymous:${index}`
+    if (seen.has(key)) {
+      duplicateCount += 1
+      continue
+    }
+    seen.add(key)
+    result.push(worker)
+  }
+  return { workers: result, duplicateCount }
+}
+
+async function fetchWorkerPages(run, notes) {
+  const collected = []
+  const warnings = []
+  let cursor = null
+  let pages = 0
+  let incomplete = false
+  let error = null
+  while (true) {
+    const args = ['orchestration', 'worker-list', '--full', '--json']
+    if (cursor) args.push('--cursor', cursor)
+    let result
+    try {
+      result = await run(args, { timeoutMs: 7000 })
+    } catch (runError) {
+      incomplete = true
+      error = runError
+      notes.push(
+        pages === 0
+          ? `worker-list 获取失败：${clip(runError?.message || runError, 70)}`
+          : `worker-list 第 ${pages + 1} 页获取失败：${clip(runError?.message || runError, 70)}`
+      )
+      break
+    }
+    if (!result || typeof result !== 'object' || !Array.isArray(result.workers)) {
+      incomplete = true
+      error = new Error('worker-list 返回结构无效')
+      notes.push(pages === 0 ? 'worker-list 返回结构无效' : `worker-list 第 ${pages + 1} 页返回结构无效`)
+      break
+    }
+    collected.push(...result.workers)
+    if (Array.isArray(result.warnings)) {
+      warnings.push(...result.warnings.filter(Boolean).map(String))
+    }
+    const page = result.page && typeof result.page === 'object' ? result.page : null
+    const nextCursor = String((page && page.nextCursor) || result.nextCursor || '').trim() || null
+    const hasMore = page ? Boolean(page.hasMore) : Boolean(nextCursor)
+    pages += 1
+    if (!hasMore) {
+      cursor = null
+      break
+    }
+    if (!nextCursor) {
+      incomplete = true
+      error = new Error('worker-list 声明还有下一页但缺少 nextCursor')
+      notes.push('worker-list 分页缺少 nextCursor，结果可能不完整')
+      break
+    }
+    if (nextCursor === cursor) {
+      incomplete = true
+      error = new Error('worker-list 分页游标重复')
+      notes.push('worker-list 分页游标重复，已停止翻页')
+      break
+    }
+    if (pages >= MAX_WORKER_PAGES) {
+      incomplete = true
+      error = new Error(`worker-list 超过 ${MAX_WORKER_PAGES} 页上限`)
+      notes.push(`worker-list 超过 ${MAX_WORKER_PAGES} 页上限，结果不完整`)
+      break
+    }
+    cursor = nextCursor
+  }
+  const deduped = dedupeWorkers(collected)
+  if (deduped.duplicateCount > 0) notes.push(`worker-list 去重 ${deduped.duplicateCount} 条重复派发`)
+  return { workers: deduped.workers, incomplete, error, warnings, pages }
+}
+
+function extractHostIds(agentResult, worktreeResult) {
+  for (const result of [agentResult, worktreeResult]) {
+    const ids = result?.hostScope?.hostIds
+    if (Array.isArray(ids) && ids.length > 0) return ids.map(String)
+  }
+  return ['local']
+}
+
 export async function collectSnapshot(options = {}) {
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const mode = options.mode === 'sample' ? 'sample' : 'auto'
@@ -77,76 +182,218 @@ export async function collectSnapshot(options = {}) {
   const cli = options.cli || resolveOrcaCli()
   const run = typeof options.run === 'function' ? options.run : (args, opts) => runOrcaJson(args, { cli, ...opts })
   const notes = []
-  let partial = false
 
   const settle = async (args, label, timeoutMs = 7000) => {
     try {
-      return await run(args, { timeoutMs })
+      return { ok: true, value: await run(args, { timeoutMs }) }
     } catch (error) {
-      partial = true
       notes.push(`${label} 获取失败：${clip(error?.message || error, 70)}`)
-      return null
+      return { ok: false, error }
     }
   }
 
-  const [botsRes, agentsRes, dispatchesRes] = await Promise.all([
+  const [botsCall, projectsCall, agentsCall, worktreesCall, workerResult] = await Promise.all([
     settle(['bot', 'list', '--json'], 'bot list'),
+    settle(['project', 'list', '--json'], 'project list'),
     settle(['agent', 'list', '--json'], 'agent list'),
-    settle(['orchestration', 'worker-list', '--json'], 'worker-list')
+    settle(['worktree', 'ps', '--json'], 'worktree ps'),
+    fetchWorkerPages(run, notes)
   ])
 
-  const bots = Array.isArray(botsRes?.bots) ? botsRes.bots : []
-  if (bots.length === 0) {
-    const sample = buildSampleSnapshot(now())
-    sample.notes = [...notes, '实时数据不可用，已回退示例数据']
-    return sample
+  if (!botsCall.ok) {
+    return buildErrorSnapshot({
+      now: now(),
+      mode: 'live',
+      message: botsCall.error?.message || 'bot list 获取失败',
+      notes
+    })
+  }
+  const botsRes = botsCall.value
+  if (!botsRes || typeof botsRes !== 'object' || !Array.isArray(botsRes.bots)) {
+    notes.push('bot list 返回结构无效')
+    return buildErrorSnapshot({ now: now(), mode: 'live', message: 'bot list 返回结构无效', notes })
+  }
+  const bots = botsRes.bots.filter((bot) => bot && typeof bot === 'object')
+
+  let projectList = []
+  let projectListFailed = false
+  if (!projectsCall.ok) {
+    projectListFailed = true
+  } else if (projectsCall.value && typeof projectsCall.value === 'object' && Array.isArray(projectsCall.value.projects)) {
+    projectList = projectsCall.value.projects
+  } else {
+    projectListFailed = true
+    notes.push('project list 返回结构无效')
   }
 
-  const agents = Array.isArray(agentsRes?.agents) ? agentsRes.agents : []
-  const dispatches = Array.isArray(dispatchesRes?.workers) ? dispatchesRes.workers : []
-
-  const { gm, managers, others } = classifyBots(bots)
-  const chatTargets = []
-  const pushTarget = (name) => {
-    const text = String(name || '').trim()
-    if (text && !chatTargets.includes(text) && chatTargets.length < 10) chatTargets.push(text)
+  let agents = []
+  let agentsFailed = false
+  let agentsTruncated = false
+  if (!agentsCall.ok) {
+    agentsFailed = true
+  } else if (agentsCall.value && typeof agentsCall.value === 'object' && Array.isArray(agentsCall.value.agents)) {
+    agents = agentsCall.value.agents
+    if (agentsCall.value.truncated === true) {
+      agentsTruncated = true
+      notes.push('agent list 结果被截断，部分角色状态可能缺失')
+    }
+  } else {
+    agentsFailed = true
+    notes.push('agent list 返回结构无效')
   }
-  if (gm?.name) pushTarget(gm.name)
-  for (const manager of managers) pushTarget(manager.managerName)
-  for (const other of others) pushTarget(other.name)
+
+  let worktrees = []
+  let worktreesIncomplete = false
+  let worktreesTruncated = false
+  if (!worktreesCall.ok) {
+    worktreesIncomplete = true
+  } else if (worktreesCall.value && typeof worktreesCall.value === 'object' && Array.isArray(worktreesCall.value.worktrees)) {
+    worktrees = worktreesCall.value.worktrees
+    if (worktreesCall.value.truncated === true) {
+      worktreesIncomplete = true
+      worktreesTruncated = true
+      notes.push('worktree ps 结果被截断，worker 归属可能不完整')
+    }
+  } else {
+    worktreesIncomplete = true
+    notes.push('worktree ps 返回结构无效')
+  }
+
+  const hostIds = extractHostIds(
+    agentsCall.ok ? agentsCall.value : null,
+    worktreesCall.ok ? worktreesCall.value : null
+  )
+
+  const botNames = []
+  for (const bot of bots) {
+    const name = String(bot.name ?? '').trim()
+    if (name && !botNames.includes(name)) botNames.push(name)
+  }
+  let chatTargets = botNames
+  let chatsTruncated = false
+  if (botNames.length > MAX_CHAT_BOTS) {
+    chatTargets = botNames.slice(0, MAX_CHAT_BOTS)
+    chatsTruncated = true
+    notes.push(`bot 数量超过 ${MAX_CHAT_BOTS}，仅查询前 ${MAX_CHAT_BOTS} 个 bot 的 chats`)
+  }
 
   const chatsByBot = {}
-  let chatFailures = 0
-  await Promise.all(
-    chatTargets.map(async (name) => {
+  const failedChatBots = []
+  let chatCursor = 0
+  let chatFailureCount = 0
+  const chatWorker = async () => {
+    while (true) {
+      const index = chatCursor
+      chatCursor += 1
+      if (index >= chatTargets.length) return
+      const name = chatTargets[index]
       try {
         const result = await run(['bot', 'chats', '--bot', name, '--all', '--json'], { timeoutMs: 5000 })
-        if (result && typeof result === 'object') chatsByBot[name] = result
-      } catch {
-        chatFailures += 1
+        if (result && typeof result === 'object' && Array.isArray(result.chats)) {
+          chatsByBot[name] = result
+        } else {
+          failedChatBots.push(name)
+          chatFailureCount += 1
+          notes.push(`${name} 的 chats 返回结构无效`)
+        }
+      } catch (error) {
+        failedChatBots.push(name)
+        chatFailureCount += 1
+        notes.push(`${name} 的 chats 获取失败：${clip(error?.message || error, 60)}`)
       }
-    })
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(MAX_CHAT_CONCURRENCY, chatTargets.length) }, () => chatWorker())
   )
-  if (chatFailures > 0) {
-    partial = true
-    notes.push(`${chatFailures} 个 bot 的活跃度获取失败`)
+
+  const hostSet = new Set(hostIds.map((id) => String(id).toLowerCase()))
+  const dispatchIsLocal = (worker) => {
+    const host = worker?.projection?.host ?? worker?.host
+    if (!host) return true
+    if (typeof host === 'object') {
+      if (host.kind && String(host.kind).toLowerCase() !== 'local') return false
+      if (host.id && !hostSet.has(String(host.id).toLowerCase())) return false
+      return true
+    }
+    if (typeof host === 'string' && host) {
+      return host.toLowerCase() === 'local' || hostSet.has(host.toLowerCase())
+    }
+    return true
+  }
+  const missingSessionWorkers = workerResult.workers.filter((worker) => {
+    if (!isInFlightDispatch(worker)) return false
+    if (!dispatchIsLocal(worker)) return false
+    if (worker.projection?.parent) return false
+    if (extractDispatchSessionId(worker, {})) return false
+    return Boolean(worker.dispatchId || worker.taskId)
+  })
+  const workerShows = {}
+  let showFailures = 0
+  let showsTruncated = false
+  if (missingSessionWorkers.length > 0) {
+    let targets = missingSessionWorkers
+    if (targets.length > MAX_WORKER_SHOWS) {
+      targets = targets.slice(0, MAX_WORKER_SHOWS)
+      showsTruncated = true
+      notes.push(`在途 worker 超过 ${MAX_WORKER_SHOWS} 个缺少会话标识，仅查询前 ${MAX_WORKER_SHOWS} 个详情`)
+    }
+    let showCursor = 0
+    const showWorker = async () => {
+      while (true) {
+        const index = showCursor
+        showCursor += 1
+        if (index >= targets.length) return
+        const dispatchId = String(targets[index].dispatchId || targets[index].taskId || '').trim()
+        if (!dispatchId) continue
+        try {
+          const result = await run(
+            ['orchestration', 'worker-show', '--dispatch', dispatchId, '--full', '--json'],
+            { timeoutMs: 5000 }
+          )
+          if (result && typeof result === 'object') {
+            workerShows[dispatchId] = result
+          } else {
+            showFailures += 1
+          }
+        } catch {
+          showFailures += 1
+        }
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_SHOW_CONCURRENCY, targets.length) }, () => showWorker())
+    )
+    if (showFailures > 0) notes.push(`${showFailures} 个在途 worker 详情获取失败`)
   }
 
-  const snapshot = buildSnapshot({
+  if (workerResult.incomplete && workerResult.error) {
+    // fetchWorkerPages already recorded a detail note; keep warning text when relevant.
+    if (workerResult.warnings.some((warning) => /meta|unsupported|stale/i.test(warning))) {
+      notes.push(clip(workerResult.warnings.join('；'), 100))
+    }
+  }
+
+  return buildSnapshot({
     now: now(),
-    bots,
-    agents,
-    dispatches,
-    chatsByBot,
-    source: partial ? 'partial' : 'live',
     mode: 'live',
+    source: chatFailureCount > 0 || showFailures > 0 || workerResult.incomplete ? 'partial' : 'live',
+    partial: chatsTruncated || showFailures > 0 || showsTruncated,
+    bots,
+    projectList,
+    projectListFailed,
+    agents,
+    agentsFailed,
+    agentsTruncated,
+    worktrees,
+    worktreesIncomplete,
+    worktreesTruncated,
+    hostIds,
+    dispatches: workerResult.workers,
+    workersIncomplete: workerResult.incomplete,
+    workerShows,
+    chatsByBot,
+    failedChatBots,
     notes
   })
-
-  if (!snapshot.projects || snapshot.projects.length === 0) {
-    const sample = buildSampleSnapshot(now())
-    sample.notes = [...notes, '未发现项目经理 bot，已回退示例数据']
-    return sample
-  }
-  return snapshot
 }

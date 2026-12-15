@@ -1,18 +1,28 @@
-import { buildSampleSnapshot } from './office-data.mjs'
+import { buildErrorSnapshot } from './office-data.mjs'
 import { collectSnapshot } from './collector.mjs'
 
-export default function activate(orca) {
-  orca.panels.handle('office.snapshot', async (input) => {
+export function createOfficeSnapshotHandler({ collect = collectSnapshot, now = () => Date.now(), log } = {}) {
+  return async function handle(input) {
     const mode = input && input.mode === 'sample' ? 'sample' : 'auto'
     try {
-      return await collectSnapshot({ mode })
+      return await collect({ mode })
     } catch (error) {
-      if (typeof orca.log === 'function') {
-        orca.log(`bot-office snapshot failed: ${error?.stack || error}`)
+      const message = String(error?.message || error || '未知错误')
+      if (typeof log === 'function') {
+        log(`bot-office snapshot failed: ${error?.stack || error}`)
       }
-      const sample = buildSampleSnapshot(Date.now())
-      sample.notes = [`实时数据采集失败，已回退示例数据：${String(error?.message || error).slice(0, 120)}`]
-      return sample
+      return buildErrorSnapshot({
+        now: now(),
+        mode: mode === 'sample' ? 'sample' : 'live',
+        message
+      })
     }
+  }
+}
+
+export default function activate(orca) {
+  const handler = createOfficeSnapshotHandler({
+    log: typeof orca.log === 'function' ? (message) => orca.log(message) : undefined
   })
+  orca.panels.handle('office.snapshot', handler)
 }
