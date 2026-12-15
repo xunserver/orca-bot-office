@@ -49,6 +49,45 @@ export function parseCliJson(text) {
   }
 }
 
+function formatCliErrorPayload(payload) {
+  if (!payload) return null
+  if (typeof payload === 'string') return payload.trim() || null
+  if (typeof payload !== 'object') return null
+  const code = payload.code ? String(payload.code).trim() : ''
+  const message = payload.message ? String(payload.message).trim() : ''
+  if (message) return code ? `${code}: ${message}` : message
+  if (code) return code
+  return null
+}
+
+function parseStdoutCliError(stdout) {
+  const raw = String(stdout ?? '').trim()
+  if (!raw) return null
+  try {
+    const parsed = parseCliJson(raw)
+    if (parsed && parsed.ok === false) {
+      return formatCliErrorPayload(parsed.error) || 'orca CLI 调用失败'
+    }
+  } catch {
+    // fall through to stderr/error.message
+  }
+  return null
+}
+
+function sanitizeCliError(text, cli) {
+  let value = String(text ?? '').trim()
+  if (!value) return ''
+  value = value.replace(/Command failed:.*$/im, '').trim()
+  if (cli) value = value.split(String(cli)).join('orca')
+  return clip(value, 180)
+}
+
+function timeoutLabel(timeoutMs) {
+  const ms = Number(timeoutMs)
+  if (!Number.isFinite(ms) || ms <= 0) return '超时'
+  return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${Math.round(ms / 1000)} 秒`
+}
+
 export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
@@ -57,8 +96,29 @@ export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } =
       { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
-          const detail = clip(String(stderr || '').trim() || error.message, 180)
-          reject(new Error(detail))
+          if (error.killed === true || error.code === 'ETIMEDOUT') {
+            const timeoutError = new Error(`orca CLI 调用超时（超过 ${timeoutLabel(timeoutMs)}）`)
+            timeoutError.code = 'timeout'
+            reject(timeoutError)
+            return
+          }
+          const stdoutDetail = parseStdoutCliError(stdout)
+          if (stdoutDetail) {
+            reject(new Error(stdoutDetail))
+            return
+          }
+          const stderrDetail = sanitizeCliError(stderr, cli)
+          if (stderrDetail) {
+            reject(new Error(stderrDetail))
+            return
+          }
+          const messageDetail = sanitizeCliError(error.message, cli)
+          if (messageDetail) {
+            reject(new Error(messageDetail))
+            return
+          }
+          const exitCode = error.code === undefined || error.code === null ? '未知' : error.code
+          reject(new Error(`orca CLI 调用失败（退出码 ${exitCode}）`))
           return
         }
         let parsed
@@ -69,7 +129,7 @@ export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } =
           return
         }
         if (parsed && parsed.ok === false) {
-          reject(new Error(parsed.error?.message || 'orca CLI 调用失败'))
+          reject(new Error(formatCliErrorPayload(parsed.error) || 'orca CLI 调用失败'))
           return
         }
         resolve(parsed && typeof parsed === 'object' && 'result' in parsed ? parsed.result : parsed)

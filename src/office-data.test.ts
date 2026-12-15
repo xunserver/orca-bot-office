@@ -13,7 +13,7 @@ import {
   normalizeAgentState,
   summarizeChats
 } from './office-data.mjs'
-import { collectSnapshot, parseCliJson, resolveOrcaCli } from './collector.mjs'
+import { collectSnapshot, parseCliJson, resolveOrcaCli, runOrcaJson } from './collector.mjs'
 import { createOfficeSnapshotHandler, default as activate } from './worker.mjs'
 
 const IDS = {
@@ -1429,4 +1429,50 @@ test('CLI helpers parse JSON and resolve a custom command', () => {
     badJsonError = error
   }
   assert.ok(badJsonError && /非 JSON/.test(badJsonError.message))
+})
+
+test('runOrcaJson surfaces stdout error JSON, fallback stderr and explicit timeouts without exposing the command line', async () => {
+  const run = async (script, timeoutMs = 2000) => {
+    try {
+      await runOrcaJson(['-e', script], { cli: process.execPath, timeoutMs })
+      return null
+    } catch (error) {
+      return error
+    }
+  }
+
+  const exitJsonError = await run(
+    'process.stdout.write(JSON.stringify({ok:false,error:{code:"invalid_argument",message:"No bot named __nope__"}}));process.exit(1)'
+  )
+  assert.ok(exitJsonError)
+  assert.match(exitJsonError.message, /invalid_argument/)
+  assert.match(exitJsonError.message, /No bot named __nope__/)
+  assert.equal(exitJsonError.message.includes('Command failed'), false)
+  assert.equal(exitJsonError.message.includes(process.execPath), false)
+
+  const okFalseError = await run(
+    'process.stdout.write(JSON.stringify({ok:false,error:{code:"permission_denied",message:"denied by host"}}))'
+  )
+  assert.ok(okFalseError)
+  assert.match(okFalseError.message, /permission_denied: denied by host/)
+  assert.equal(okFalseError.message.includes('Command failed'), false)
+
+  const stderrError = await run('process.stderr.write("permission denied in stderr");process.exit(2)')
+  assert.ok(stderrError)
+  assert.match(stderrError.message, /permission denied in stderr/)
+  assert.equal(stderrError.message.includes('Command failed'), false)
+  assert.equal(stderrError.message.includes(process.execPath), false)
+
+  const exitOnlyError = await run('process.exit(3)')
+  assert.ok(exitOnlyError)
+  assert.equal(exitOnlyError.message.includes('Command failed'), false)
+  assert.equal(exitOnlyError.message.includes(process.execPath), false)
+  assert.match(exitOnlyError.message, /退出码 3|调用失败/)
+
+  const timeoutError = await run('setTimeout(() => {}, 5000)', 60)
+  assert.ok(timeoutError)
+  assert.equal(timeoutError.code, 'timeout')
+  assert.match(timeoutError.message, /超时/)
+  assert.equal(timeoutError.message.includes('Command failed'), false)
+  assert.equal(timeoutError.message.includes(process.execPath), false)
 })
