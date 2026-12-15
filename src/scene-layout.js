@@ -255,6 +255,11 @@
     }
   }
 
+  function loadingTextFor(snapshot) {
+    if (!snapshot || !snapshot.loading) return null
+    return snapshot.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
+  }
+
   function buildGMLayout(snapshot, rect) {
     const { x, y, w, h } = rect
     const wallH = 64
@@ -349,6 +354,8 @@
       generalManager,
       hasGeneralManager: Boolean(generalManager),
       loading: Boolean(snapshot.loading),
+      loadingText: loadingTextFor(snapshot),
+      mode: snapshot.mode === 'sample' ? 'sample' : null,
       state: generalManager ? normalizeState(generalManager.state) : 'unknown',
       palette: gmPalette(),
       gmSeat,
@@ -378,6 +385,8 @@
     const projects = Array.isArray(safeSnapshot.projects)
       ? safeSnapshot.projects.filter(isObject)
       : []
+    const loading = Boolean(safeSnapshot.loading)
+    const loadingText = loadingTextFor(safeSnapshot)
     const gmRect = { x: M, y: M, w: W - M * 2, h: GM_H }
     const corridor = { x: M, y: gmRect.y + gmRect.h + 2, w: W - M * 2, h: CORR_H }
     const cols =
@@ -412,7 +421,9 @@
       emptyAreaH,
       gm,
       source: typeof safeSnapshot.source === 'string' ? safeSnapshot.source : null,
-      loading: Boolean(safeSnapshot.loading)
+      mode: safeSnapshot.mode === 'sample' ? 'sample' : null,
+      loading,
+      loadingText
     }
   }
 

@@ -214,17 +214,14 @@
       return
     }
     const totals = computeTotals(snapshot)
-    const waiting =
-      totals.blocked === null || totals.waiting === null
-        ? null
-        : totals.blocked + totals.waiting
     const gmPresent = Boolean(snapshot.generalManager)
     const nodes = [
       chip('总经理', gmPresent ? 1 : '缺少', gmPresent ? '' : 'warn'),
       chip('项目经理', totals.projects),
       chip('worker', formatCount(totals.workers), totals.workers === null ? 'warn' : ''),
       dotChip('working', '工作中', formatCount(totals.working)),
-      dotChip('waiting', '等待', formatCount(waiting)),
+      dotChip('blocked', '等待处理', formatCount(totals.blocked)),
+      dotChip('waiting', '等待中', formatCount(totals.waiting)),
       dotChip('idle', '空闲', formatCount(totals.idle)),
       dotChip('unknown', '未知状态', formatCount(totals.unknown)),
       dotChip('done', '已完成', formatCount(totals.done))
@@ -240,7 +237,12 @@
 
   function sourceInfo() {
     const snapshot = state.snapshot
-    if (!snapshot) return { label: '加载中…', tone: 'loading' }
+    if (!snapshot) {
+      if (state.loading && state.mode === 'sample') {
+        return { label: '示例数据 · 加载中', tone: 'sample' }
+      }
+      return { label: '加载中…', tone: 'loading' }
+    }
     const source = snapshot.source
     if (source === 'sample') return { label: '示例数据 · 手动', tone: 'sample' }
     if (state.stale || source === 'error') {
@@ -257,7 +259,11 @@
   function renderUpdated() {
     const snapshot = state.snapshot
     if (!snapshot) {
-      updatedEl.textContent = state.loading ? '正在连接 Orca…' : '尚无实时成功'
+      if (state.loading && state.mode === 'sample') {
+        updatedEl.textContent = '正在读取示例数据…'
+      } else {
+        updatedEl.textContent = state.loading ? '正在连接 Orca…' : '尚无实时成功'
+      }
       return
     }
     const source = snapshot.source
@@ -294,10 +300,13 @@
   function renderNotices() {
     const snapshot = state.snapshot
     const source = snapshot && snapshot.source
+    const loadingSample = !snapshot && state.loading && state.mode === 'sample'
     const sampleOn = toggleNotice(
       sampleNoticeEl,
-      source === 'sample',
-      '示例数据 · 非实时画面 · 仅由手动切换进入（示例人数与状态不混入实时统计）'
+      source === 'sample' || loadingSample,
+      loadingSample
+        ? '示例数据 · 手动：正在读取示例数据…（示例人数与状态不混入实时统计）'
+        : '示例数据 · 非实时画面 · 仅由手动切换进入（示例人数与状态不混入实时统计）'
     )
     const staleOn = toggleNotice(
       staleNoticeEl,
@@ -387,9 +396,25 @@
     sampleBtn.textContent = state.mode === 'sample' ? '示例数据 · 开' : '示例数据'
   }
 
+  function loadingSceneSnapshot() {
+    return {
+      schemaVersion: 2,
+      source: null,
+      mode: state.mode === 'sample' ? 'sample' : 'live',
+      loading: true,
+      error: null,
+      notes: [],
+      generalManager: null,
+      projects: [],
+      helpers: [],
+      extras: [],
+      unattributed: []
+    }
+  }
+
   function applySnapshot(next) {
     state.snapshot = next
-    scene.setSnapshot(next)
+    scene.setSnapshot(next || loadingSceneSnapshot())
   }
 
   function invalidateActiveRequest() {
@@ -496,8 +521,10 @@
     if (source === 'sample') {
       applySnapshot(next)
     } else {
-      state.lastLiveSnapshot = next
-      if (source === 'live') state.lastLiveSuccessAt = Date.now()
+      if (source === 'live') {
+        state.lastLiveSnapshot = next
+        state.lastLiveSuccessAt = Date.now()
+      }
       applySnapshot(next)
     }
     renderChrome()

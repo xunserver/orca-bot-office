@@ -180,7 +180,7 @@
     const manager = gm.generalManager
     const subtitleParts = []
     if (gm.loading) {
-      subtitleParts.push('正在读取 Orca 实时状态…')
+      subtitleParts.push(gm.loadingText || '正在读取 Orca 实时状态…')
     } else if (!manager) {
       subtitleParts.push('缺少总经理 bot')
     } else {
@@ -289,9 +289,15 @@
     if (room.counts === null) return `共 ${room.totalWorkers} · 状态未知`
     if (room.totalWorkers === 0) return '暂无 worker'
     const counts = room.counts
-    const waiting = (counts.blocked || 0) + (counts.waiting || 0)
-    const unknownPart = counts.unknown > 0 ? ` / ${counts.unknown} 未知` : ''
-    return `${counts.working} 工作 / ${waiting} 等${unknownPart} · 共 ${room.totalWorkers}`
+    const parts = [
+      `工作${counts.working || 0}`,
+      `等待处理${counts.blocked || 0}`,
+      `等待中${counts.waiting || 0}`,
+      `空闲${counts.idle || 0}`,
+      `已完成${counts.done || 0}`
+    ]
+    if (counts.unknown > 0) parts.push(`未知${counts.unknown}`)
+    return `${parts.join(' ')} 共${room.totalWorkers}`
   }
 
   function drawProjectOffice(g, room, t) {
@@ -438,7 +444,7 @@
     for (const room of layout.rooms) drawProjectOffice(g, room, t)
     if (layout.rooms.length === 0) {
       let message = '暂无项目经理 bot'
-      if (layout.loading) message = '正在读取 Orca 实时状态…'
+      if (layout.loading) message = layout.loadingText || '正在读取 Orca 实时状态…'
       else if (layout.source === 'error') message = '实时数据读取失败'
       g.T(message, SH.W / 2, layout.gridY + 26, {
         size: 11,

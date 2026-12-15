@@ -625,7 +625,9 @@ test('unknown state stays unknown in summary, legend, door sign and bubbles', as
   assert.equal(h.scene.getSnapshot().projects[0].manager.state, 'unknown')
   const ops = h.ctx.ops
   assert.equal(opsHaveText(ops, '状态未知'), true)
-  assert.equal(opsHaveText(ops, '空闲'), false)
+  assert.equal(opsText(ops).some((text) => text === '空闲'), false)
+  assert.ok(opsText(ops).some((text) => text.includes('未知1')))
+  assert.equal(opsText(ops).some((text) => /空闲\s*[1-9]/.test(text)), false)
   const unknownTexts = ops.filter((op) => op.type === 'text' && op.text === '?' && op.color === UNKNOWN_COLOR)
   assert.ok(unknownTexts.length >= 2, 'manager and worker should show unknown bubbles')
   const unknownRects = ops.filter((op) => op.type === 'rect' && op.color === UNKNOWN_COLOR)
@@ -923,7 +925,10 @@ test('sample data is manual-only, visibly marked and isolated from live success 
   assert.equal(h.api.getState().mode, 'sample')
   assert.equal(h.elements['sample-btn'].getAttribute('aria-pressed'), 'true')
   assert.equal(h.api.getState().loading, true)
-  assert.equal(h.elements['sample-notice'].classList.contains('hidden'), true)
+  assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
+  assert.equal(h.elements['source-badge'].textContent, '示例数据 · 加载中')
+  assert.equal(h.elements['source-badge'].dataset.tone, 'sample')
+  assert.equal(h.elements['loading-note'].textContent, '正在读取示例数据…')
   assert.equal(h.requests.length, 2)
   assert.equal(h.requests[1].input.mode, 'sample')
   const sample = sampleSnapshot()
@@ -1009,8 +1014,7 @@ test('worker error snapshot is treated as failure, not as empty live data', asyn
   assert.equal(h.elements['sample-notice'].classList.contains('hidden'), true)
 })
 
-test('partial snapshot is distinct and does not advance last live success time', async () => {
-  const h = createPanelHarness()
+test('partial snapshot is distinct and does not advance last live success time', async () => {  const h = createPanelHarness()
   const live = makeSnapshot({ projects: [project(0, '完整项目', { workers: [worker('p1', 'worker', 'working')] })] })
   await h.respond(0, live)
   const firstSuccess = h.api.getState().lastLiveSuccessAt
@@ -1048,6 +1052,172 @@ test('partial snapshot is distinct and does not advance last live success time',
   assert.equal(h.elements['source-badge'].textContent, '实时数据')
   assert.equal(h.elements['partial-notice'].classList.contains('hidden'), true)
   assert.equal(h.api.getState().lastLiveSuccessAt > firstSuccess, true)
+})
+
+test('manual sample switch shows sample indicator and consistent loading text during load', async () => {
+  const h = createPanelHarness({ recordOps: true })
+  h.ctx.ops.length = 0
+  h.elements['sample-btn'].click()
+  await h.advance(120)
+  assert.equal(h.api.getState().loading, true)
+  assert.equal(h.elements['source-badge'].textContent, '示例数据 · 加载中')
+  assert.equal(h.elements['source-badge'].dataset.tone, 'sample')
+  assert.equal(h.elements['loading-note'].classList.contains('hidden'), false)
+  assert.equal(h.elements['loading-note'].textContent, '正在读取示例数据…')
+  assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
+  assert.match(h.elements['sample-notice'].textContent, /示例数据/)
+  assert.match(h.elements['updated-at'].textContent, /正在读取示例数据/)
+  assert.equal(opsHaveText(h.ctx.ops, '正在读取示例数据'), true)
+  assert.equal(opsHaveText(h.ctx.ops, '正在读取 Orca 实时状态'), false)
+  assert.equal(h.scene.getSnapshot().mode, 'sample')
+  assert.equal(h.scene.getLayout().mode, 'sample')
+  assert.equal(h.scene.getLayout().loadingText, '正在读取示例数据…')
+  await h.respond(1, sampleSnapshot())
+  assert.equal(h.elements['source-badge'].textContent, '示例数据 · 手动')
+  assert.equal(h.elements['loading-note'].classList.contains('hidden'), true)
+})
+
+test('partial snapshot does not replace the last live picture used after failure', async () => {
+  const h = createPanelHarness({ recordOps: true })
+  await h.advance(1000)
+  const live = makeSnapshot({
+    projects: [project(0, '完整实时项目', { workers: [worker('l1', '实时 worker', 'working')] })]
+  })
+  await h.respond(0, live)
+  const liveSuccessAt = h.api.getState().lastLiveSuccessAt
+  assert.equal(liveSuccessAt, BASE_EPOCH + 1000)
+  await h.advance(2000)
+  h.api.refresh()
+  const partial = makeSnapshot({
+    source: 'partial',
+    notes: ['worktree ps 不可用'],
+    projects: [
+      project(0, '部分项目', {
+        workers: [],
+        counts: null,
+        totalWorkers: null,
+        countsError: 'worktree ps 不可用或被截断'
+      })
+    ]
+  })
+  await h.respond(1, partial)
+  assert.equal(h.api.getState().lastLiveSnapshot.projects[0].name, '完整实时项目')
+  assert.equal(h.elements['source-badge'].textContent, '部分实时')
+  h.api.refresh()
+  await h.fail(2, 'orca CLI 超时')
+  assert.equal(h.api.getState().stale, true)
+  assert.equal(h.api.getState().lastLiveSuccessAt, liveSuccessAt)
+  assert.equal(h.scene.getSnapshot().source, 'live')
+  assert.equal(h.scene.getSnapshot().projects[0].name, '完整实时项目')
+  assert.match(h.elements['updated-at'].textContent, /上次实时成功 10:00:01/)
+  assert.match(h.elements['stale-notice'].textContent, /10:00:01/)
+})
+
+test('summary and room door details separate blocked and waiting and include idle and done', async () => {
+  const h = createPanelHarness({ recordOps: true })
+  const workers = [
+    worker('s-working', '开发 worker · 工作中', 'working'),
+    worker('s-blocked', '开发 worker · 等待处理', 'blocked'),
+    worker('s-waiting', '开发 worker · 等待中', 'waiting'),
+    worker('s-idle', '开发 worker · 空闲', 'idle'),
+    worker('s-done', '开发 worker · 已完成', 'done'),
+    worker('s-unknown', '开发 worker · 未知', 'unknown')
+  ]
+  const snapshot = makeSnapshot({ projects: [project(0, '状态项目', { workers })] })
+  await h.respond(0, snapshot)
+  await h.advance(120)
+  const summary = summaryText(h)
+  assert.match(summary, /等待处理1/)
+  assert.match(summary, /等待中1/)
+  assert.match(summary, /空闲1/)
+  assert.match(summary, /已完成1/)
+  const blockedChip = h.elements.summary.children.find(
+    (child) => child.className.includes('chip') && child.textContent.includes('等待处理')
+  )
+  const waitingChip = h.elements.summary.children.find(
+    (child) => child.className.includes('chip') && child.textContent.includes('等待中')
+  )
+  assert.ok(blockedChip && waitingChip)
+  assert.ok(blockedChip.children.some((child) => child.className === 'dot blocked'))
+  assert.ok(waitingChip.children.some((child) => child.className === 'dot waiting'))
+  const detail = opsText(h.ctx.ops).find((text) => text.includes('等待处理1') && text.includes('等待中1'))
+  assert.ok(detail, 'door sign should render separate blocked/waiting details')
+  assert.match(detail, /工作1/)
+  assert.match(detail, /空闲1/)
+  assert.match(detail, /已完成1/)
+  assert.match(detail, /未知1/)
+  assert.match(detail, /共6/)
+})
+
+test('replays N to N+1 to N room changes and reordering without disturbing other teams', async () => {
+  const h = createPanelHarness()
+  const teamA = [worker('a1', '开发 A', 'working')]
+  const teamB = [worker('b1', '开发 B', 'waiting')]
+  const teamC = [worker('c1', '开发 C', 'blocked')]
+  const projectSpec = (key, team) => ({
+    id: `bot:${key}`,
+    botId: `bot-${key}`,
+    managerName: `${key} 项目经理`,
+    workers: team
+  })
+  const build = (entries) =>
+    makeSnapshot({
+      projects: entries.map(([key, team]) => project(0, key, projectSpec(key, team)))
+    })
+  const roomSnapshot = () =>
+    h.scene
+      .getLayout()
+      .rooms.map((room) => ({
+        projectId: room.projectId,
+        workers: Array.from(room.instances, (inst) => inst.workerId),
+        totalWorkers: room.totalWorkers,
+        counts: room.counts
+      }))
+  const first = build([
+    ['项目A', teamA],
+    ['项目B', teamB]
+  ])
+  await h.respond(0, first)
+  assert.deepEqual(
+    roomSnapshot().map((room) => room.projectId),
+    ['bot:项目A', 'bot:项目B']
+  )
+  const roomsN = roomSnapshot()
+  assert.deepEqual(roomsN[0].workers, ['worker:a1'])
+  assert.deepEqual(roomsN[1].workers, ['worker:b1'])
+  assert.equal(roomsN[0].counts.working, 1)
+  assert.equal(roomsN[1].counts.waiting, 1)
+
+  h.api.refresh()
+  const added = build([
+    ['项目A', teamA],
+    ['项目B', teamB],
+    ['项目C', teamC]
+  ])
+  await h.respond(1, added)
+  const roomsN1 = roomSnapshot()
+  assert.equal(roomsN1.length, 3)
+  assert.deepEqual(roomsN1[0], roomsN[0])
+  assert.deepEqual(roomsN1[1], roomsN[1])
+  assert.equal(roomsN1[2].projectId, 'bot:项目C')
+  assert.deepEqual(roomsN1[2].workers, ['worker:c1'])
+  assert.equal(roomsN1[2].counts.blocked, 1)
+
+  h.api.refresh()
+  const removedAndReordered = build([
+    ['项目B', teamB],
+    ['项目A', teamA]
+  ])
+  await h.respond(2, removedAndReordered)
+  const roomsBack = roomSnapshot()
+  assert.equal(roomsBack.length, 2)
+  assert.deepEqual(
+    roomsBack.map((room) => room.projectId),
+    ['bot:项目B', 'bot:项目A']
+  )
+  assert.deepEqual(roomsBack[0], roomsN[1])
+  assert.deepEqual(roomsBack[1], roomsN[0])
+  assert.equal(roomsBack.some((room) => room.projectId === 'bot:项目C'), false)
 })
 
 test('failure retains the previous live picture as visibly stale and recovery replaces it', async () => {
