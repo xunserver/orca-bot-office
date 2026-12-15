@@ -1088,6 +1088,120 @@ test('office.snapshot handler catches exceptions and returns an error snapshot i
   assert.deepEqual(seen, ['sample'])
 })
 
+test('office.snapshot handler coalesces concurrent live requests into one collect', async () => {
+  let calls = 0
+  let release = null
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const handler = createOfficeSnapshotHandler({
+    collect: async ({ mode }) => {
+      calls += 1
+      await gate
+      return { source: mode === 'sample' ? 'sample' : 'live', projects: [] }
+    },
+    now: () => 1
+  })
+  const first = handler({ mode: 'auto' })
+  const second = handler({ mode: 'auto' })
+  const third = handler({ mode: 'auto' })
+  assert.equal(calls, 1, 'concurrent requests must share one collect')
+  release()
+  const [a, b, c] = await Promise.all([first, second, third])
+  assert.equal(a, b)
+  assert.equal(b, c)
+  assert.equal(a.source, 'live')
+  assert.equal(calls, 1)
+  const next = await handler({ mode: 'auto' })
+  assert.equal(next.source, 'live')
+  assert.equal(calls, 2)
+})
+
+test('collectSnapshot enforces an overall budget on delayed CLI calls', async () => {
+  const started = Date.now()
+  let activeChats = 0
+  let maxActiveChats = 0
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') {
+      return { worktrees: worktreesFixture(), truncated: false, totalCount: worktreesFixture().length, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return {
+        workers: dispatchesFixture(),
+        scope: { source: 'all' },
+        page: { total: dispatchesFixture().length, hasMore: false, nextCursor: null }
+      }
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      activeChats += 1
+      maxActiveChats = Math.max(maxActiveChats, activeChats)
+      await delay(500)
+      activeChats -= 1
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, budgetMs: 70, run })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 400, `collection should stop near its budget, took ${elapsed}ms`)
+  assert.ok(maxActiveChats <= 4, `chat concurrency should stay bounded, got ${maxActiveChats}`)
+  assert.equal(snapshot.source, 'partial')
+  assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.equal(snapshot.totals.workers, null)
+  assert.ok(snapshot.notes.some((note) => note.includes('超时') || note.includes('预算')))
+})
+
+test('collectSnapshot budget also bounds delayed worker-show lookups', async () => {
+  const started = Date.now()
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const dispatch = {
+    dispatchId: 'ctx-slow-show',
+    taskId: 'task-slow-show',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  }
+  const run = async (args) => {
+    const key = args.join(' ')
+    if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'worktree ps --json') return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    if (key === 'orchestration worker-list --full --json') {
+      return { workers: [dispatch], scope: { source: 'all' }, page: { total: 1, hasMore: false, nextCursor: null } }
+    }
+    if (key.startsWith('orchestration worker-show ')) {
+      await delay(500)
+      return {}
+    }
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      const name = args[args.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, budgetMs: 70, run })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 400, `worker-show budget should bound collection, took ${elapsed}ms`)
+  assert.equal(snapshot.source, 'partial')
+  assert.ok(snapshot.projects.every((project) => project.totalWorkers === null && project.counts === null))
+  assert.ok(snapshot.projects.every((project) => project.countsError?.includes('worker-show')))
+  assert.ok(snapshot.notes.some((note) => note.includes('详情获取失败') || note.includes('预算')))
+})
+
 test('activate registers the office.snapshot panel handler', () => {
   let registeredId = null
   let registeredHandler = null

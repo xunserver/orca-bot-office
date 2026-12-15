@@ -1183,6 +1183,25 @@ test('polling refreshes within 30 seconds and retries promptly after timeout', a
   assert.equal(h.api.getState().stale, false)
 })
 
+test('delayed snapshot responses update within 30 seconds without overlapping polls', async () => {
+  const h = createPanelHarness()
+  const first = makeSnapshot({ projects: [project(0, '延迟项目', { workers: [worker('d1', 'worker 1', 'working')] })] })
+  await h.respond(0, first)
+  const firstSuccess = h.api.getState().lastLiveSuccessAt
+  await h.advance(h.api.constants.AUTO_POLL_GAP_MS)
+  assert.equal(h.requests.length, 2)
+  await h.advance(5000)
+  assert.equal(h.requests.length, 2, 'polling must not start another request while one is active')
+  const changed = makeSnapshot({
+    projects: [project(0, '延迟项目', { workers: [worker('d2', 'worker 2', 'working')] })]
+  })
+  h.requests[1].resolve(changed)
+  await flushMicrotasks()
+  assert.equal(h.scene.getSnapshot().projects[0].workers[0].sessionId, 'd2')
+  assert.ok(h.api.getState().lastLiveSuccessAt - firstSuccess <= 30000)
+  assert.equal(h.api.getState().lastLiveSuccessAt - firstSuccess, 9000)
+})
+
 test('scene draw handles null and malformed snapshots and animates multiple workers', () => {
   const world = createSceneWorld()
   const empty = world.render(null, 0.2)

@@ -16,6 +16,7 @@ const MAX_CHAT_BOTS = 50
 const MAX_WORKER_SHOWS = 20
 const MAX_SHOW_CONCURRENCY = 4
 const MAX_CHAT_CONCURRENCY = 4
+export const COLLECT_BUDGET_MS = 10000
 
 export function resolveOrcaCli(env = process.env) {
   const home = env.HOME || os.homedir()
@@ -86,6 +87,40 @@ function timeoutLabel(timeoutMs) {
   const ms = Number(timeoutMs)
   if (!Number.isFinite(ms) || ms <= 0) return '超时'
   return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${Math.round(ms / 1000)} 秒`
+}
+
+function callWithTimeout(run, args, timeoutMs) {
+  if (!(timeoutMs > 0)) {
+    const error = new Error('采集时间预算耗尽')
+    error.code = 'timeout'
+    return Promise.reject(error)
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      const error = new Error(`orca CLI 调用超时（超过 ${timeoutLabel(timeoutMs)}）`)
+      error.code = 'timeout'
+      reject(error)
+    }, timeoutMs)
+    Promise.resolve()
+      .then(() => run(args, { timeoutMs }))
+      .then(
+        (value) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(value)
+        },
+        (error) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(error)
+        }
+      )
+  })
 }
 
 export function runOrcaJson(args, { cli = resolveOrcaCli(), timeoutMs = 8000 } = {}) {
@@ -164,7 +199,7 @@ function isPaginationNotice(warning) {
   )
 }
 
-async function fetchWorkerPages(run, notes) {
+async function fetchWorkerPages(run, notes, timeoutFor = (ms) => ms) {
   const collected = []
   const warnings = []
   const scopeSources = new Set()
@@ -177,8 +212,19 @@ async function fetchWorkerPages(run, notes) {
     const args = ['orchestration', 'worker-list', '--full', '--json']
     if (cursor) args.push('--cursor', cursor)
     let result
+    const allowed = timeoutFor(7000)
+    if (allowed <= 0) {
+      incomplete = true
+      error = new Error('采集时间预算耗尽')
+      notes.push(
+        pages === 0
+          ? 'worker-list 获取失败：采集时间预算耗尽'
+          : `worker-list 第 ${pages + 1} 页获取失败：采集时间预算耗尽`
+      )
+      break
+    }
     try {
-      result = await run(args, { timeoutMs: 7000 })
+      result = await callWithTimeout(run, args, allowed)
     } catch (runError) {
       incomplete = true
       error = runError
@@ -276,10 +322,23 @@ export async function collectSnapshot(options = {}) {
   const cli = options.cli || resolveOrcaCli()
   const run = typeof options.run === 'function' ? options.run : (args, opts) => runOrcaJson(args, { cli, ...opts })
   const notes = []
+  const requestedBudget = Number(options.budgetMs)
+  const budgetMs =
+    Number.isFinite(requestedBudget) && requestedBudget > 0 ? requestedBudget : COLLECT_BUDGET_MS
+  const deadlineAt = Date.now() + budgetMs
+  const remainingMs = () => deadlineAt - Date.now()
+  const phaseTimeout = (maxMs) => Math.max(0, Math.min(maxMs, remainingMs()))
 
   const settle = async (args, label, timeoutMs = 7000) => {
+    const allowed = phaseTimeout(timeoutMs)
+    if (allowed <= 0) {
+      const error = new Error('采集时间预算耗尽')
+      error.code = 'timeout'
+      notes.push(`${label} 获取失败：采集时间预算耗尽`)
+      return { ok: false, error }
+    }
     try {
-      return { ok: true, value: await run(args, { timeoutMs }) }
+      return { ok: true, value: await callWithTimeout(run, args, allowed) }
     } catch (error) {
       notes.push(`${label} 获取失败：${clip(error?.message || error, 70)}`)
       return { ok: false, error }
@@ -291,7 +350,7 @@ export async function collectSnapshot(options = {}) {
     settle(['project', 'list', '--json'], 'project list'),
     settle(['agent', 'list', '--json'], 'agent list'),
     settle(['worktree', 'ps', '--json'], 'worktree ps'),
-    fetchWorkerPages(run, notes)
+    fetchWorkerPages(run, notes, phaseTimeout)
   ])
 
   if (!botsCall.ok) {
@@ -422,8 +481,23 @@ export async function collectSnapshot(options = {}) {
       chatCursor += 1
       if (index >= chatTargets.length) return
       const name = chatTargets[index]
+      const allowed = phaseTimeout(5000)
+      if (allowed <= 0) {
+        const rest = chatTargets.slice(index)
+        for (const restName of rest) {
+          failedChatBots.push(restName)
+          chatFailureCount += 1
+        }
+        notes.push(`采集时间预算耗尽，未查询 ${rest.length} 个 bot 的 chats`)
+        chatCursor = chatTargets.length
+        return
+      }
       try {
-        const result = await run(['bot', 'chats', '--bot', name, '--all', '--json'], { timeoutMs: 5000 })
+        const result = await callWithTimeout(
+          run,
+          ['bot', 'chats', '--bot', name, '--all', '--json'],
+          allowed
+        )
         if (result && typeof result === 'object' && Array.isArray(result.chats)) {
           chatsByBot[name] = result
         } else {
@@ -474,6 +548,7 @@ export async function collectSnapshot(options = {}) {
       notes.push(`在途 worker 超过 ${MAX_WORKER_SHOWS} 个缺少会话标识，仅查询前 ${MAX_WORKER_SHOWS} 个详情`)
     }
     let showCursor = 0
+    let showBudgetNoted = false
     const showWorker = async () => {
       while (true) {
         const index = showCursor
@@ -481,10 +556,24 @@ export async function collectSnapshot(options = {}) {
         if (index >= targets.length) return
         const dispatchId = String(targets[index].dispatchId || targets[index].taskId || '').trim()
         if (!dispatchId) continue
+        const allowed = phaseTimeout(5000)
+        if (allowed <= 0) {
+          const restCount = targets
+            .slice(index)
+            .filter((target) => String(target.dispatchId || target.taskId || '').trim()).length
+          showFailures += restCount
+          if (!showBudgetNoted) {
+            showBudgetNoted = true
+            notes.push(`采集时间预算耗尽，${restCount} 个在途 worker 详情未查询`)
+          }
+          showCursor = targets.length
+          return
+        }
         try {
-          const result = await run(
+          const result = await callWithTimeout(
+            run,
             ['orchestration', 'worker-show', '--dispatch', dispatchId, '--full', '--json'],
-            { timeoutMs: 5000 }
+            allowed
           )
           if (result && typeof result === 'object') {
             workerShows[dispatchId] = result
