@@ -1,7 +1,14 @@
 (function () {
   'use strict'
 
-  const AUTO_INTERVAL_MS = 15000
+  // 30 秒更新时限：4 秒间隔 + 12 秒请求上限，超时后 1 秒重试。
+  const AUTO_POLL_GAP_MS = 4000
+  const REQUEST_TIMEOUT_MS = 12000
+  const TIMEOUT_RETRY_MS = 1000
+  const VALID_SOURCES = new Set(['live', 'partial', 'sample', 'error'])
+  const DATA_SOURCE_NOTE =
+    '数据源：orca bot list · project list · agent list · worktree ps · orchestration worker-list · bot chats'
+
   const canvas = document.getElementById('office-canvas')
   const scene = window.BotOfficeScene.create(canvas)
 
@@ -13,168 +20,151 @@
   const summaryEl = document.getElementById('summary')
   const notesEl = document.getElementById('data-notes')
   const loadingEl = document.getElementById('loading-note')
+  const noticesEl = document.getElementById('notices')
+  const sampleNoticeEl = document.getElementById('sample-notice')
+  const staleNoticeEl = document.getElementById('stale-notice')
+  const errorNoticeEl = document.getElementById('error-notice')
+  const partialNoticeEl = document.getElementById('partial-notice')
 
   const state = {
-    snapshot: buildFallbackSnapshot(),
+    snapshot: null,
+    lastLiveSnapshot: null,
     mode: 'auto',
     auto: true,
     loading: false,
-    pending: false,
-    settled: false,
     error: null,
-    lastSuccessAt: null,
-    timer: null
+    stale: false,
+    lastLiveSuccessAt: null,
+    requestSeq: 0,
+    activeRequest: null,
+    pollTimer: null
   }
 
-  function makeWorker(id, title, workerState) {
-    return {
-      id: `fallback:${id}`,
-      title,
-      role: 'worker',
-      state: workerState,
-      agent: 'claude',
-      liveness: workerState === 'working' ? 'live' : 'exited',
-      updatedAt: null,
-      kind: 'sample'
-    }
+  function isObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
   }
 
-  function makeProject(index, name, managerState, workers, countdown) {
-    const counts = { working: 0, blocked: 0, waiting: 0, idle: 0, done: 0, total: workers.length }
-    for (const worker of workers) counts[worker.state] = (counts[worker.state] || 0) + 1
-    const managerName = `${name} 项目经理`
-    return {
-      id: `fallback-project-${index}`,
-      name,
-      managerName,
-      aliases: [name.toLowerCase()],
-      manager: {
-        name: managerName,
-        state: managerState,
-        agent: 'claude',
-        paused: false,
-        chats: countdown,
-        totalChats: countdown,
-        lastActivityAt: null,
-        specialty: '',
-        sample: true
-      },
-      workers,
-      totalWorkers: workers.length,
-      overflow: 0,
-      counts,
-      sample: true
+  function makeErrorSnapshot(message, mode, notes) {
+    const detail = String(message || 'Orca 数据读取失败').slice(0, 200)
+    const finalNotes = []
+    for (const note of Array.isArray(notes) ? notes : []) {
+      if (note && !finalNotes.includes(String(note))) finalNotes.push(String(note))
     }
-  }
-
-  function buildFallbackSnapshot() {
-    const projects = [
-      makeProject(
-        1,
-        '研发平台',
-        'working',
-        [
-          makeWorker('rd-1', '开发 worker · 控制面', 'working'),
-          makeWorker('rd-2', '开发 worker · 安全与部署', 'working'),
-          makeWorker('rd-3', '评审 worker · 架构评审', 'waiting'),
-          makeWorker('rd-4', '测试 worker · 回归测试', 'idle'),
-          makeWorker('rd-5', '开发 worker · 文档', 'done')
-        ],
-        2
-      ),
-      makeProject(
-        2,
-        'xunserver',
-        'idle',
-        [
-          makeWorker('xs-1', '开发 worker · API 同构', 'working'),
-          makeWorker('xs-2', '评审 worker · 集成评审', 'idle'),
-          makeWorker('xs-3', 'ops-merge-151', 'done'),
-          makeWorker('xs-4', 'review-followup-13', 'done')
-        ],
-        1
-      ),
-      makeProject(
-        3,
-        'xui',
-        'working',
-        [
-          makeWorker('xui-1', '评审 worker · P4 UI', 'working'),
-          makeWorker('xui-2', '评审 worker · 需求验收', 'working'),
-          makeWorker('xui-3', '测试 worker · 视觉回归', 'waiting'),
-          makeWorker('xui-4', '开发 worker · DataGrid', 'idle'),
-          makeWorker('xui-5', 'xui-p3-desktop', 'done')
-        ],
-        3
-      )
-    ]
-    const totals = {
-      projects: projects.length,
-      managers: projects.length,
-      workers: projects.reduce((sum, p) => sum + p.counts.total, 0),
-      working: projects.reduce((sum, p) => sum + p.counts.working, 0),
-      blocked: 0,
-      waiting: projects.reduce((sum, p) => sum + p.counts.waiting, 0),
-      idle: projects.reduce((sum, p) => sum + p.counts.idle, 0),
-      done: projects.reduce((sum, p) => sum + p.counts.done, 0),
-      helpers: 1,
-      extras: 1
-    }
+    const errorNote = `读取失败：${detail.slice(0, 160)}`
+    if (!finalNotes.includes(errorNote)) finalNotes.push(errorNote)
     return {
+      schemaVersion: 2,
       generatedAt: Date.now(),
-      source: 'sample',
-      mode: 'sample',
-      notes: ['正在读取 Orca 实时状态，当前先显示示例画面'],
-      generalManager: {
-        name: '总经理',
-        state: 'working',
-        agent: 'claude',
-        paused: false,
-        chats: 1,
-        totalChats: 1,
-        lastActivityAt: null,
-        specialty: '',
-        sample: true
-      },
-      helpers: [makeWorker('helper-1', '专项 worker · 像素办公室', 'working')],
-      extras: [
-        {
-          name: '个人助理',
-          state: 'idle',
-          agent: 'claude',
-          paused: false,
-          chats: 1,
-          totalChats: 1,
-          lastActivityAt: null,
-          specialty: '',
-          sample: true
-        }
-      ],
-      projects,
-      totals
+      source: 'error',
+      mode: mode === 'sample' ? 'sample' : 'live',
+      error: detail,
+      notes: finalNotes,
+      generalManager: null,
+      projects: [],
+      helpers: [],
+      extras: [],
+      unattributed: [],
+      totals: {
+        projects: 0,
+        managers: 0,
+        workers: null,
+        working: null,
+        blocked: null,
+        waiting: null,
+        idle: null,
+        done: null,
+        unknown: null,
+        helpers: 0,
+        extras: 0,
+        unattributed: 0
+      }
     }
   }
 
   function computeTotals(snapshot) {
-    const projects = Array.isArray(snapshot.projects) ? snapshot.projects : []
-    const totals = { projects: projects.length, managers: projects.length, workers: 0, working: 0, blocked: 0, waiting: 0, idle: 0, done: 0 }
-    for (const project of projects) {
-      const counts = project.counts || { total: 0 }
-      totals.workers += Number(project.totalWorkers || counts.total || 0)
-      totals.working += counts.working || 0
-      totals.blocked += counts.blocked || 0
-      totals.waiting += counts.waiting || 0
-      totals.idle += counts.idle || 0
-      totals.done += counts.done || 0
+    const safe = isObject(snapshot) ? snapshot : null
+    const projects =
+      safe && Array.isArray(safe.projects) ? safe.projects.filter(isObject) : []
+    const fieldTotals = safe && isObject(safe.totals) ? safe.totals : null
+    const helpers = safe && Array.isArray(safe.helpers) ? safe.helpers.length : 0
+    const extras = safe && Array.isArray(safe.extras) ? safe.extras.length : 0
+    const unattributed =
+      safe && Array.isArray(safe.unattributed) ? safe.unattributed.length : 0
+    const result = {
+      projects: projects.length,
+      managers: projects.length,
+      workers: null,
+      working: null,
+      blocked: null,
+      waiting: null,
+      idle: null,
+      done: null,
+      unknown: null,
+      helpers,
+      extras,
+      unattributed
     }
-    return totals
+
+    const forcedUnknown =
+      !safe ||
+      safe.source === 'error' ||
+      (fieldTotals && fieldTotals.workers === null)
+    if (forcedUnknown) return result
+
+    let workersKnown = true
+    let workerSum = 0
+    for (const project of projects) {
+      if (
+        typeof project.totalWorkers !== 'number' ||
+        !Number.isFinite(project.totalWorkers) ||
+        project.totalWorkers < 0
+      ) {
+        workersKnown = false
+        break
+      }
+      workerSum += project.totalWorkers
+    }
+    if (workersKnown) result.workers = workerSum
+
+    const keys = ['working', 'blocked', 'waiting', 'idle', 'done', 'unknown']
+    let statesKnown = true
+    const sums = { working: 0, blocked: 0, waiting: 0, idle: 0, done: 0, unknown: 0 }
+    for (const project of projects) {
+      const counts = isObject(project.counts) ? project.counts : null
+      if (!counts) {
+        statesKnown = false
+        break
+      }
+      for (const key of keys) {
+        const value = counts[key]
+        if (value === undefined) continue
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          statesKnown = false
+          break
+        }
+        sums[key] += value
+      }
+      if (!statesKnown) break
+    }
+    if (statesKnown) {
+      for (const key of keys) {
+        const fieldValue = fieldTotals ? fieldTotals[key] : undefined
+        result[key] = fieldValue === null ? null : sums[key]
+      }
+    }
+    return result
   }
 
   function formatTime(value) {
     if (!value) return '--:--:--'
     const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return '--:--:--'
     const pad = (n) => String(n).padStart(2, '0')
     return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  }
+
+  function formatCount(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : '未知'
   }
 
   function chip(label, value, extraClass) {
@@ -188,14 +178,15 @@
     if (value !== undefined) {
       const strong = document.createElement('strong')
       strong.textContent = String(value)
+      if (value === '未知' || value === '缺少') strong.className = 'unknown-value'
       el.appendChild(strong)
     }
     return el
   }
 
-  function dotChip(color, label, value) {
+  function dotChip(color, label, value, extraClass) {
     const el = document.createElement('span')
-    el.className = 'chip'
+    el.className = `chip${extraClass ? ` ${extraClass}` : ''}`
     const dot = document.createElement('i')
     dot.className = `dot ${color}`
     el.appendChild(dot)
@@ -204,40 +195,170 @@
     el.appendChild(text)
     const strong = document.createElement('strong')
     strong.textContent = String(value)
+    if (value === '未知') strong.className = 'unknown-value'
     el.appendChild(strong)
+    return el
+  }
+
+  function summaryLoading() {
+    const el = document.createElement('span')
+    el.className = 'chip muted'
+    el.textContent = '正在读取 Orca 实时状态…'
     return el
   }
 
   function renderSummary() {
     const snapshot = state.snapshot
-    const totals = computeTotals(snapshot)
-    const waiting = totals.blocked + totals.waiting
-    summaryEl.replaceChildren(
-      chip('总经理', snapshot.generalManager?.name ? 1 : 0),
-      chip('项目经理', totals.projects),
-      chip('worker', totals.workers),
-      dotChip('working', '工作中', totals.working),
-      dotChip('waiting', '等待', waiting),
-      dotChip('idle', '空闲', totals.idle),
-      dotChip('done', '完成', totals.done)
-    )
-    if (snapshot.extras?.length) {
-      summaryEl.appendChild(chip('其他 bot', snapshot.extras.length, 'muted'))
+    if (!snapshot) {
+      summaryEl.replaceChildren(summaryLoading())
+      return
     }
+    const totals = computeTotals(snapshot)
+    const waiting =
+      totals.blocked === null || totals.waiting === null
+        ? null
+        : totals.blocked + totals.waiting
+    const gmPresent = Boolean(snapshot.generalManager)
+    const nodes = [
+      chip('总经理', gmPresent ? 1 : '缺少', gmPresent ? '' : 'warn'),
+      chip('项目经理', totals.projects),
+      chip('worker', formatCount(totals.workers), totals.workers === null ? 'warn' : ''),
+      dotChip('working', '工作中', formatCount(totals.working)),
+      dotChip('waiting', '等待', formatCount(waiting)),
+      dotChip('idle', '空闲', formatCount(totals.idle)),
+      dotChip('unknown', '未知状态', formatCount(totals.unknown)),
+      dotChip('done', '已完成', formatCount(totals.done))
+    ]
+    if (totals.helpers > 0) nodes.push(chip('专项 worker', totals.helpers, 'muted'))
+    if (totals.extras > 0) nodes.push(chip('其他 bot', totals.extras, 'muted'))
+    if (totals.unattributed > 0) {
+      nodes.push(chip('未归属 worker', totals.unattributed, 'warn'))
+    }
+    if (snapshot.source === 'sample') nodes.push(chip('示例数据', '手动', 'sample'))
+    summaryEl.replaceChildren(...nodes)
   }
 
   function sourceInfo() {
     const snapshot = state.snapshot
-    if (state.loading && !state.settled) {
-      return { label: '加载中 · 示例画面', tone: 'loading' }
+    if (!snapshot) return { label: '加载中…', tone: 'loading' }
+    const source = snapshot.source
+    if (source === 'sample') return { label: '示例数据 · 手动', tone: 'sample' }
+    if (state.stale || source === 'error') {
+      return {
+        label: state.lastLiveSuccessAt ? '实时读取失败 · 画面已过期' : '读取失败',
+        tone: 'error'
+      }
     }
-    if (snapshot.source === 'live') return { label: '实时数据', tone: 'live' }
-    if (snapshot.source === 'partial') return { label: '部分实时', tone: 'warn' }
-    if (state.mode === 'sample') return { label: '示例数据 · 手动', tone: 'warn' }
-    if (state.error || (Array.isArray(snapshot.notes) && snapshot.notes.some((note) => /不可用|回退/.test(note)))) {
-      return { label: '示例数据 · 实时不可用', tone: 'warn' }
+    if (source === 'live') return { label: '实时数据', tone: 'live' }
+    if (source === 'partial') return { label: '部分实时', tone: 'warn' }
+    return { label: '来源未知', tone: 'warn' }
+  }
+
+  function renderUpdated() {
+    const snapshot = state.snapshot
+    if (!snapshot) {
+      updatedEl.textContent = state.loading ? '正在连接 Orca…' : '尚无实时成功'
+      return
     }
-    return { label: '示例数据', tone: 'warn' }
+    const source = snapshot.source
+    if (source === 'sample') {
+      updatedEl.textContent = '示例数据 · 未使用实时状态'
+      return
+    }
+    if (state.stale || source === 'error') {
+      updatedEl.textContent = state.lastLiveSuccessAt
+        ? `上次实时成功 ${formatTime(state.lastLiveSuccessAt)}`
+        : '尚无实时成功'
+      return
+    }
+    if (source === 'partial') {
+      updatedEl.textContent = state.lastLiveSuccessAt
+        ? `部分实时 · 上次完整实时 ${formatTime(state.lastLiveSuccessAt)}`
+        : '部分实时 · 尚无完整实时成功'
+      return
+    }
+    if (state.lastLiveSuccessAt) {
+      updatedEl.textContent = `更新于 ${formatTime(state.lastLiveSuccessAt)}`
+    } else {
+      updatedEl.textContent = '实时数据已更新'
+    }
+  }
+
+  function toggleNotice(el, visible, text) {
+    if (!el) return false
+    el.classList.toggle('hidden', !visible)
+    if (visible && text !== undefined) el.textContent = text
+    return visible
+  }
+
+  function renderNotices() {
+    const snapshot = state.snapshot
+    const source = snapshot && snapshot.source
+    const sampleOn = toggleNotice(
+      sampleNoticeEl,
+      source === 'sample',
+      '示例数据 · 非实时画面 · 仅由手动切换进入（示例人数与状态不混入实时统计）'
+    )
+    const staleOn = toggleNotice(
+      staleNoticeEl,
+      Boolean(state.stale && state.error),
+      `画面已过期：当前保留上次画面，未反映最新 Orca 状态。上次实时成功：${
+        state.lastLiveSuccessAt ? formatTime(state.lastLiveSuccessAt) : '暂无'
+      }`
+    )
+    const errorDetail =
+      state.error ||
+      (snapshot && snapshot.error) ||
+      (snapshot && Array.isArray(snapshot.notes) && snapshot.notes[0]) ||
+      ''
+    const errorOn = toggleNotice(
+      errorNoticeEl,
+      Boolean(state.error || source === 'error'),
+      errorDetail ? `${state.stale ? '实时读取失败' : '读取失败'}：${errorDetail}` : '读取失败'
+    )
+    const partialNotes =
+      snapshot && Array.isArray(snapshot.notes) ? snapshot.notes.filter(Boolean) : []
+    const partialOn = toggleNotice(
+      partialNoticeEl,
+      Boolean(source === 'partial' && !state.error),
+      partialNotes.length
+        ? `部分实时：${partialNotes.join('；')}`
+        : '部分实时：部分数据源不可用，仅展示已确认信息'
+    )
+    if (noticesEl) noticesEl.classList.toggle('hidden', !(sampleOn || staleOn || errorOn || partialOn))
+  }
+
+  function collectNotes() {
+    const notes = []
+    const push = (value) => {
+      const text = String(value || '').trim()
+      if (text && !notes.includes(text)) notes.push(text)
+    }
+    const snapshot = state.snapshot
+    if (snapshot && Array.isArray(snapshot.notes)) {
+      for (const note of snapshot.notes) push(note)
+    }
+    if (state.error && !notes.some((note) => note.includes(state.error))) {
+      push(`读取失败原因：${state.error}`)
+    }
+    if (snapshot && Array.isArray(snapshot.projects)) {
+      for (const project of snapshot.projects) {
+        if (isObject(project) && project.countsError) {
+          const name = project.managerName || project.name || project.id || '项目经理'
+          const text = `${name} 人数不可核定：${project.countsError}`
+          if (!notes.some((note) => note.includes(String(project.countsError)))) push(text)
+        }
+      }
+    }
+    const totals = computeTotals(snapshot)
+    if (
+      totals.unattributed > 0 &&
+      !notes.some((note) => note.includes('无法确认直接归属') || note.includes('未计入'))
+    ) {
+      push(`有 ${totals.unattributed} 位在途 worker 无法确认直接归属，未计入任何办公室或总经办专项位`)
+    }
+    push(DATA_SOURCE_NOTE)
+    return notes
   }
 
   function renderChrome() {
@@ -245,35 +366,19 @@
     const info = sourceInfo()
     badgeEl.textContent = info.label
     badgeEl.dataset.tone = info.tone
-    const tooltipNotes = Array.isArray(snapshot.notes) ? snapshot.notes.join('；') : ''
-    badgeEl.title = tooltipNotes || '数据源状态'
-
-    if (state.lastSuccessAt) {
-      updatedEl.textContent = `更新于 ${formatTime(state.lastSuccessAt)}`
-    } else if (state.settled) {
-      updatedEl.textContent = '暂无实时更新'
-    } else {
-      updatedEl.textContent = '正在连接 Orca…'
-    }
-
+    const tooltipNotes = snapshot && Array.isArray(snapshot.notes) ? snapshot.notes.join('；') : ''
+    badgeEl.title = tooltipNotes || info.label
+    renderUpdated()
     renderSummary()
-
-    const notes = []
-    if (state.error) notes.push(`刷新失败：${String(state.error).slice(0, 160)}`)
-    if (Array.isArray(snapshot.notes)) {
-      for (const note of snapshot.notes) {
-        if (note && !notes.includes(note)) notes.push(String(note))
+    renderNotices()
+    if (notesEl) notesEl.textContent = collectNotes().join(' · ')
+    if (loadingEl) {
+      loadingEl.classList.toggle('hidden', !state.loading)
+      if (state.loading) {
+        loadingEl.textContent =
+          state.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
       }
     }
-    notes.push('数据源：orca bot list · agent list · orchestration worker-list · bot chats')
-    const noteText = notes.join(' · ')
-    notesEl.textContent = noteText.length > 320 ? `${noteText.slice(0, 319)}…` : noteText
-
-    loadingEl.classList.toggle('hidden', state.settled && !state.loading)
-    if (state.loading) {
-      loadingEl.textContent = state.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
-    }
-
     refreshBtn.disabled = state.loading
     refreshBtn.textContent = state.loading ? '刷新中…' : '刷新'
     autoBtn.setAttribute('aria-pressed', String(state.auto))
@@ -287,53 +392,196 @@
     scene.setSnapshot(next)
   }
 
-  async function requestSnapshot() {
-    if (state.loading) {
-      state.pending = true
+  function invalidateActiveRequest() {
+    const previous = state.activeRequest
+    if (previous && !previous.done) {
+      previous.done = true
+      if (previous.timerId) window.clearTimeout(previous.timerId)
+    }
+    state.activeRequest = null
+    state.loading = false
+  }
+
+  function clearPollTimer() {
+    if (state.pollTimer) window.clearTimeout(state.pollTimer)
+    state.pollTimer = null
+  }
+
+  function schedulePoll(delay) {
+    clearPollTimer()
+    if (!state.auto || state.mode !== 'auto') return
+    state.pollTimer = window.setTimeout(() => {
+      state.pollTimer = null
+      if (!state.auto || state.mode !== 'auto') return
+      if (state.activeRequest && !state.activeRequest.done) {
+        schedulePoll(TIMEOUT_RETRY_MS)
+        return
+      }
+      requestSnapshot()
+    }, delay)
+  }
+
+  function errorMessage(error) {
+    if (!error) return 'Orca 数据读取失败'
+    if (typeof error === 'string') return error
+    if (error.message) return String(error.message)
+    return String(error)
+  }
+
+  function handleFailure(req, message, notes, options) {
+    const opts = options || {}
+    const detail = String(message || 'Orca 数据读取失败').slice(0, 240)
+    state.error = detail
+    const isSampleRequest = req.mode === 'sample'
+    if (!isSampleRequest && state.lastLiveSnapshot) {
+      state.stale = true
+      applySnapshot(state.lastLiveSnapshot)
+    } else {
+      state.stale = false
+      applySnapshot(makeErrorSnapshot(detail, isSampleRequest ? 'sample' : 'live', notes))
+    }
+    state.loading = false
+    renderChrome()
+    const delay = opts.timeout ? TIMEOUT_RETRY_MS : AUTO_POLL_GAP_MS
+    if (opts.scheduleRetry !== false) schedulePoll(delay)
+  }
+
+  function handleOutcome(req, outcome) {
+    if (!outcome.ok) {
+      const timeout = outcome.error && outcome.error.code === 'timeout'
+      handleFailure(req, errorMessage(outcome.error), null, {
+        timeout,
+        scheduleRetry: req.mode !== 'sample'
+      })
       return
     }
+    const next = outcome.snapshot
+    if (!next || typeof next !== 'object' || !Array.isArray(next.projects)) {
+      handleFailure(req, 'worker 返回的数据格式无效', null, {
+        scheduleRetry: req.mode !== 'sample'
+      })
+      return
+    }
+    const source = next.source
+    if (!VALID_SOURCES.has(source)) {
+      handleFailure(req, 'worker 返回的来源标记无效', null, {
+        scheduleRetry: req.mode !== 'sample'
+      })
+      return
+    }
+    if (source === 'error') {
+      const detail =
+        next.error ||
+        (Array.isArray(next.notes) && next.notes.find(Boolean)) ||
+        'Orca 数据读取失败'
+      handleFailure(req, detail, next.notes, {
+        scheduleRetry: req.mode !== 'sample'
+      })
+      return
+    }
+    if (req.mode === 'sample' && source !== 'sample') {
+      handleFailure(req, '示例模式未返回示例数据', next.notes, { scheduleRetry: false })
+      return
+    }
+    if (req.mode !== 'sample' && source === 'sample') {
+      handleFailure(req, '实时请求返回了示例数据，已拒绝自动切换到示例', next.notes, {
+        scheduleRetry: true
+      })
+      return
+    }
+
+    state.error = null
+    state.stale = false
+    state.loading = false
+    if (source === 'sample') {
+      applySnapshot(next)
+    } else {
+      state.lastLiveSnapshot = next
+      if (source === 'live') state.lastLiveSuccessAt = Date.now()
+      applySnapshot(next)
+    }
+    renderChrome()
+    if (req.mode !== 'sample') schedulePoll(AUTO_POLL_GAP_MS)
+  }
+
+  function settleRequest(req, outcome) {
+    if (!req || req.done) return
+    req.done = true
+    if (req.timerId) {
+      window.clearTimeout(req.timerId)
+      req.timerId = null
+    }
+    if (req.id !== state.requestSeq || req.mode !== state.mode) return
+    if (state.activeRequest === req) {
+      state.activeRequest = null
+      state.loading = false
+    }
+    handleOutcome(req, outcome)
+  }
+
+  function requestSnapshot() {
+    invalidateActiveRequest()
+    clearPollTimer()
+    const reqMode = state.mode
+    const req = { id: ++state.requestSeq, mode: reqMode, done: false, timerId: null }
+    state.activeRequest = req
     state.loading = true
     renderChrome()
-    const wantSample = state.mode === 'sample'
+
+    let requestPromise
     try {
       const orca = window.orca
       if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
         throw new Error('当前环境没有可用的 Orca 插件通道')
       }
-      const next = await orca.plugin.request(
-        'office.snapshot',
-        { mode: wantSample ? 'sample' : 'auto' },
-        { timeoutMs: 20000 }
+      requestPromise = Promise.resolve(
+        orca.plugin.request(
+          'office.snapshot',
+          { mode: reqMode === 'sample' ? 'sample' : 'auto' },
+          { timeoutMs: REQUEST_TIMEOUT_MS }
+        )
       )
-      if (!next || !Array.isArray(next.projects)) throw new Error('worker 返回的数据格式无效')
-      state.error = null
-      state.lastSuccessAt = Date.now()
-      applySnapshot(next)
     } catch (error) {
-      state.error = error && error.message ? error.message : String(error)
-    } finally {
-      state.loading = false
-      state.settled = true
-      renderChrome()
-      if (state.pending) {
-        state.pending = false
-        void requestSnapshot()
-      }
+      requestPromise = Promise.reject(error)
     }
+
+    let timeoutId = null
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = window.setTimeout(() => {
+        const error = new Error(`读取超时（超过 ${Math.round(REQUEST_TIMEOUT_MS / 1000)} 秒）`)
+        error.code = 'timeout'
+        reject(error)
+      }, REQUEST_TIMEOUT_MS)
+    })
+    req.timerId = timeoutId
+
+    Promise.race([requestPromise, timeoutPromise]).then(
+      (snapshot) => settleRequest(req, { ok: true, snapshot }),
+      (error) => settleRequest(req, { ok: false, error })
+    )
+  }
+
+  function setMode(nextMode) {
+    const value = nextMode === 'sample' ? 'sample' : 'auto'
+    if (value === state.mode) return
+    state.mode = value
+    state.error = null
+    state.stale = false
+    clearPollTimer()
+    invalidateActiveRequest()
+    applySnapshot(null)
+    requestSnapshot()
   }
 
   function stopAuto() {
-    if (state.timer) window.clearInterval(state.timer)
-    state.timer = null
+    clearPollTimer()
   }
 
   function startAuto() {
-    stopAuto()
-    if (!state.auto) return
-    state.timer = window.setInterval(() => {
-      if (!state.auto || state.loading) return
-      void requestSnapshot()
-    }, AUTO_INTERVAL_MS)
+    clearPollTimer()
+    if (!state.auto || state.mode !== 'auto') return
+    if (state.activeRequest && !state.activeRequest.done) return
+    requestSnapshot()
   }
 
   function initTheme() {
@@ -356,7 +604,9 @@
 
   function inferTheme() {
     try {
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light'
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+        return 'light'
+      }
     } catch (_error) {
       // ignore
     }
@@ -371,7 +621,7 @@
 
   function bindControls() {
     refreshBtn.addEventListener('click', () => {
-      void requestSnapshot()
+      requestSnapshot()
     })
 
     autoBtn.addEventListener('click', () => {
@@ -382,25 +632,44 @@
     })
 
     sampleBtn.addEventListener('click', () => {
-      state.mode = state.mode === 'sample' ? 'auto' : 'sample'
-      renderChrome()
-      void requestSnapshot()
+      setMode(state.mode === 'sample' ? 'auto' : 'sample')
     })
   }
 
   function init() {
-    scene.setSnapshot(state.snapshot)
+    scene.setSnapshot(null)
     scene.start()
     initTheme()
     bindControls()
     renderChrome()
-    startAuto()
+    requestSnapshot()
     if (document.fonts && typeof document.fonts.load === 'function') {
-      Promise.all([document.fonts.load('600 16px "Ark Pixel"'), document.fonts.load('700 16px "Ark Pixel"')])
+      Promise.all([
+        document.fonts.load('600 16px "Ark Pixel"'),
+        document.fonts.load('700 16px "Ark Pixel"')
+      ])
         .then(() => scene.render())
         .catch(() => undefined)
     }
-    void requestSnapshot()
+  }
+
+  window.BotOfficePanel = {
+    refresh: () => requestSnapshot(),
+    setMode,
+    getState: () => ({
+      snapshot: state.snapshot,
+      lastLiveSnapshot: state.lastLiveSnapshot,
+      mode: state.mode,
+      auto: state.auto,
+      loading: state.loading,
+      error: state.error,
+      stale: state.stale,
+      lastLiveSuccessAt: state.lastLiveSuccessAt,
+      requestSeq: state.requestSeq
+    }),
+    getScene: () => scene,
+    computeTotals,
+    constants: { AUTO_POLL_GAP_MS, REQUEST_TIMEOUT_MS, TIMEOUT_RETRY_MS }
   }
 
   init()

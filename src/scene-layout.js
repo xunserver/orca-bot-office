@@ -9,15 +9,63 @@
     GM_H,
     CORR_H,
     ROOM_H,
-    MAX_VISIBLE_WORKERS,
     PROJECT_PALETTES,
     GM_PALETTE,
     hash,
     workerPalette,
     managerPalette,
     gmPalette,
-    clipText
+    clipText,
+    normalizeState
   } = SH
+
+  const HELPER_SEAT_COUNT = 2
+
+  function isObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  }
+
+  function asText(value) {
+    return typeof value === 'string' ? value.trim() : ''
+  }
+
+  function workerKey(worker, index) {
+    return (
+      asText(worker && worker.id) ||
+      asText(worker && worker.dispatchId) ||
+      asText(worker && worker.title) ||
+      `worker-${index}`
+    )
+  }
+
+  function normalizeCounts(raw) {
+    if (!isObject(raw)) return null
+    const keys = ['working', 'blocked', 'waiting', 'idle', 'done', 'unknown', 'total']
+    const counts = {}
+    let stateSum = 0
+    for (const key of keys) {
+      const value = raw[key]
+      if (value === undefined && key !== 'total') {
+        counts[key] = 0
+        continue
+      }
+      if (value === undefined && key === 'total') {
+        counts.total = null
+        continue
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+      counts[key] = Math.floor(value)
+      if (key !== 'total') stateSum += counts[key]
+    }
+    if (counts.total === null) counts.total = stateSum
+    return counts
+  }
+
+  function resolveTotalWorkers(project) {
+    const value = project.totalWorkers
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+    return Math.floor(value)
+  }
 
   function projectPalette(project, index) {
     const key = `${project.name || ''} ${project.managerName || ''} ${(project.aliases || []).join(' ')}`.toLowerCase()
@@ -48,6 +96,7 @@
       const cx = bottomPod.x + (bottomPod.w * (i + 0.5)) / bottomCount
       seats.push({ x: Math.round(cx), deskY: bottomPod.y, pod: 'bottom', index: seats.length })
     }
+    const capacity = seats.length
 
     const managerSeat = {
       x: managerDesk.x + 28,
@@ -56,42 +105,50 @@
     }
 
     const lanes = [
-      { y: y + 88, x1: x + 18, x2: x + w - 28, speed: 0.62 },
-      { y: y + 93, x1: x + w - 28, x2: x + 18, speed: 0.4 },
-      { y: y + 98, x1: x + 26, x2: x + w - 34, speed: 0.24 }
+      { y: y + 84, x1: x + 18, x2: x + w - 28, speed: 0.62 },
+      { y: y + 90, x1: x + w - 28, x2: x + 18, speed: 0.4 },
+      { y: y + 96, x1: x + 26, x2: x + w - 34, speed: 0.24 },
+      { y: y + 102, x1: x + w - 30, x2: x + 22, speed: 0.34 }
     ]
 
     const coffeeSpot = { x: x + w - 44, y: y + 142 }
     const coffeeMachine = { x: x + w - 38, y: y + 112, w: 32, h: 32 }
     const roomPlant = { x: x + 16, y: y + 146, size: 'sm', seed: index + 1 }
 
-    const workers = Array.isArray(project.workers) ? project.workers : []
-    const visibleWorkers = workers.slice(0, MAX_VISIBLE_WORKERS)
+    const rawWorkers = Array.isArray(project.workers) ? project.workers.filter(isObject) : []
+    const totalWorkers = resolveTotalWorkers(project)
+    const counts = normalizeCounts(project.counts)
+    const limit =
+      totalWorkers === null
+        ? capacity
+        : Math.max(0, Math.min(capacity, totalWorkers, rawWorkers.length))
+    const visibleWorkers = rawWorkers.slice(0, limit)
     const freeSeats = [...seats]
     const instances = []
     const floorPool = []
 
-    for (const worker of visibleWorkers) {
-      const state = worker.state || 'idle'
+    visibleWorkers.forEach((worker, workerIndex) => {
+      const state = normalizeState(worker.state)
+      const key = workerKey(worker, workerIndex)
       if (state === 'working' && freeSeats.length > 0) {
         instances.push({
           type: 'desk',
           worker,
+          workerId: key,
           state,
           seat: freeSeats.shift(),
-          palette: workerPalette(worker.id, pal.accent),
-          phase: ((hash(worker.id) % 1000) / 1000) * Math.PI * 2
+          palette: workerPalette(key, pal.accent),
+          phase: ((hash(key) % 1000) / 1000) * Math.PI * 2
         })
       } else {
-        floorPool.push(worker)
+        floorPool.push({ worker, workerIndex, state, key })
       }
-    }
+    })
 
     let coffeeUsed = false
     let laneCursor = 0
-    floorPool.forEach((worker, i) => {
-      const state = worker.state || 'idle'
-      const palette = workerPalette(worker.id, pal.accent)
+    floorPool.forEach(({ worker, workerIndex, state, key }, i) => {
+      const palette = workerPalette(key, pal.accent)
       let template
       if (state === 'blocked' || state === 'waiting') {
         template = { kind: 'walk', lane: 0, speed: 1.05, alert: true }
@@ -112,58 +169,64 @@
           template = { kind: 'walk', lane: 1, speed: 0.42 }
         }
       } else {
-        template = { kind: 'walk', lane: laneCursor % lanes.length, speed: 0.3 }
+        template = { kind: 'walk', lane: laneCursor % lanes.length, speed: 0.3, unknown: true }
       }
       const lane = template.lane !== undefined ? lanes[template.lane] : null
       instances.push({
         type: 'floor',
         worker,
+        workerId: key,
         state,
         palette,
         kind: template.kind,
         lane,
         speed: template.speed || 0.4,
-        phase: ((hash(worker.id) % 1000) / 1000) * Math.PI * 2,
-        laneOffset: laneCursor * 0.61,
+        phase: ((hash(key) % 1000) / 1000) * Math.PI * 2,
+        laneOffset: (laneCursor + workerIndex) * 0.61,
         coffee: template.kind === 'coffee' ? coffeeSpot : null,
         alert: Boolean(template.alert),
         rest: Boolean(template.rest),
         work: Boolean(template.work),
-        done: Boolean(template.done)
+        done: Boolean(template.done),
+        unknown: Boolean(template.unknown)
       })
       laneCursor += 1
     })
 
-    const manager = project.manager || { name: project.managerName, state: 'idle', chats: 0 }
-    const managerInstance = {
-      person: manager,
-      state: manager.state || 'idle',
-      palette: managerPalette(project.managerName || manager.name || 'manager', pal),
-      seat: managerSeat,
-      phase: ((hash(project.managerName || 'manager') % 1000) / 1000) * Math.PI * 2
-    }
+    const manager = isObject(project.manager) ? project.manager : null
+    const managerName =
+      asText(project.managerName) ||
+      asText(manager && manager.name) ||
+      asText(project.name) ||
+      '项目经理'
+    const projectName = asText(project.name) || managerName
+    const managerState = manager ? normalizeState(manager.state) : 'unknown'
+    const managerInstance = manager
+      ? {
+          person: manager,
+          state: managerState,
+          palette: managerPalette(managerName, pal),
+          seat: managerSeat,
+          phase: ((hash(managerName) % 1000) / 1000) * Math.PI * 2
+        }
+      : null
 
-    const counts = project.counts || {
-      working: 0,
-      blocked: 0,
-      waiting: 0,
-      idle: 0,
-      done: 0,
-      total: workers.length
-    }
-    const totalWorkers = Number.isFinite(project.totalWorkers) ? project.totalWorkers : counts.total
-    const hiddenCount = Math.max(0, totalWorkers - visibleWorkers.length)
+    const hiddenCount =
+      totalWorkers === null ? null : Math.max(0, totalWorkers - instances.length)
 
-    const windowRect = { x: x + w - 50, y: y + 30, w: 42, h: 18 }
-    const whiteboard = { x: x + 24, y: y + 31, w: 46, h: 17 }
+    const windowRect = { x: x + w - 50, y: y + 31, w: 42, h: 17 }
+    const whiteboard = { x: x + 24, y: y + 32, w: 46, h: 17 }
     const clockGap = Math.max(10, windowRect.x - (x + 70))
-    const clock = { cx: Math.round(x + 70 + clockGap / 2), cy: y + 40, r: 5 }
+    const clock = { cx: Math.round(x + 70 + clockGap / 2), cy: y + 41, r: 5 }
     const doorRect = { x: x + 4, y: y + 2, w: 14, h: 24 }
-    const signRect = { x: x + 22, y: y + 4, w: w - 28, h: 23 }
+    const signRect = { x: x + 22, y: y + 3, w: w - 28, h: 27 }
 
     return {
       rect,
       project,
+      projectId: asText(project.id) || `project-${index}`,
+      projectName,
+      managerName,
       index,
       pal,
       wallH,
@@ -172,6 +235,7 @@
       topPod,
       bottomPod,
       seats,
+      capacity,
       lanes,
       coffeeSpot,
       coffeeMachine,
@@ -183,24 +247,20 @@
       signRect,
       instances,
       managerInstance,
+      managerState,
       counts,
       totalWorkers,
       hiddenCount,
-      visibleWorkers: visibleWorkers.length
+      visibleWorkers: instances.length
     }
   }
 
   function buildGMLayout(snapshot, rect) {
     const { x, y, w, h } = rect
     const wallH = 64
-    const generalManager = snapshot.generalManager || {
-      name: '总经理',
-      state: 'idle',
-      chats: 0,
-      sample: true
-    }
-    const extras = Array.isArray(snapshot.extras) ? snapshot.extras : []
-    const helpers = Array.isArray(snapshot.helpers) ? snapshot.helpers : []
+    const generalManager = isObject(snapshot.generalManager) ? snapshot.generalManager : null
+    const extras = Array.isArray(snapshot.extras) ? snapshot.extras.filter(isObject) : []
+    const helpers = Array.isArray(snapshot.helpers) ? snapshot.helpers.filter(isObject) : []
 
     const mainDesk = { x: x + 154, y: y + 72, w: 168 }
     const gmSeat = { x: x + 222, deskY: mainDesk.y, desk: mainDesk }
@@ -214,19 +274,20 @@
     let lounge = null
 
     if (extras.length > 0) {
+      const extraName = asText(extras[0].name) || '其他 bot'
       extraDesk = {
         x: rightX,
         y: y + 74,
         w: 76,
-        label: clipText(extras[0].name || '助理', 8)
+        label: clipText(extraName, 8)
       }
       extraSeat = {
         x: extraDesk.x + 36,
         deskY: extraDesk.y,
         person: extras[0],
-        state: extras[0].state || 'idle',
-        palette: workerPalette(extras[0].name || 'assistant', '#e6b56b'),
-        phase: ((hash(extras[0].name || 'assistant') % 1000) / 1000) * Math.PI * 2
+        state: normalizeState(extras[0].state),
+        palette: workerPalette(extraName, '#e6b56b'),
+        phase: ((hash(extraName) % 1000) / 1000) * Math.PI * 2
       }
       if (helpers.length > 0) {
         helperDesk = {
@@ -247,17 +308,21 @@
       lounge = { x: rightX + 6, y: y + 72, w: 92, h: 22 }
     }
 
+    let helperHidden = 0
     if (helperDesk) {
-      const shown = Math.min(2, helpers.length)
+      const shown = Math.min(HELPER_SEAT_COUNT, helpers.length)
+      helperHidden = Math.max(0, helpers.length - shown)
       for (let i = 0; i < shown; i += 1) {
         const cx = helperDesk.x + (helperDesk.w * (i + 1)) / (shown + 1)
+        const key = workerKey(helpers[i], i)
         helperSeats.push({
           x: Math.round(cx),
           deskY: helperDesk.y,
           worker: helpers[i],
-          state: helpers[i].state || 'idle',
-          palette: workerPalette(helpers[i].id || helpers[i].title || `helper-${i}`, '#e6b56b'),
-          phase: ((hash(helpers[i].id || `helper-${i}`) % 1000) / 1000) * Math.PI * 2
+          workerId: key,
+          state: normalizeState(helpers[i].state),
+          palette: workerPalette(key, '#e6b56b'),
+          phase: ((hash(key) % 1000) / 1000) * Math.PI * 2
         })
       }
     }
@@ -282,7 +347,9 @@
       pal: GM_PALETTE,
       wallH,
       generalManager,
-      state: generalManager.state || 'idle',
+      hasGeneralManager: Boolean(generalManager),
+      loading: Boolean(snapshot.loading),
+      state: generalManager ? normalizeState(generalManager.state) : 'unknown',
       palette: gmPalette(),
       gmSeat,
       mainDesk,
@@ -299,6 +366,7 @@
       extraSeat,
       helperDesk,
       helperSeats,
+      helperHidden,
       lounge,
       extras,
       helpers
@@ -306,18 +374,22 @@
   }
 
   function computeLayout(snapshot) {
-    const projects = Array.isArray(snapshot.projects) ? snapshot.projects : []
+    const safeSnapshot = isObject(snapshot) ? snapshot : {}
+    const projects = Array.isArray(safeSnapshot.projects)
+      ? safeSnapshot.projects.filter(isObject)
+      : []
     const gmRect = { x: M, y: M, w: W - M * 2, h: GM_H }
     const corridor = { x: M, y: gmRect.y + gmRect.h + 2, w: W - M * 2, h: CORR_H }
     const cols =
       projects.length <= 1 ? 1 : projects.length === 2 ? 2 : projects.length === 3 ? 3 : projects.length === 4 ? 2 : 3
-    const rows = Math.max(1, Math.ceil(projects.length / cols))
+    const rows = projects.length === 0 ? 0 : Math.ceil(projects.length / cols)
     const innerW = gmRect.w
     const roomW = Math.floor((innerW - GAP * (cols - 1)) / cols)
     const usedW = cols * roomW + (cols - 1) * GAP
     const offsetX = gmRect.x + Math.floor((innerW - usedW) / 2)
     const gridY = corridor.y + corridor.h + 6
-    const H = gridY + rows * ROOM_H + (rows - 1) * GAP + M
+    const emptyAreaH = projects.length === 0 ? 52 : 0
+    const H = gridY + rows * ROOM_H + Math.max(0, rows - 1) * GAP + emptyAreaH + M
 
     const rooms = projects.map((project, index) => {
       const col = index % cols
@@ -327,8 +399,21 @@
       return buildProjectRoom(project, { x, y, w: roomW, h: ROOM_H }, index)
     })
 
-    const gm = buildGMLayout(snapshot, gmRect)
-    return { W, H, gmRect, corridor, rooms, cols, rows, gridY, gm }
+    const gm = buildGMLayout(safeSnapshot, gmRect)
+    return {
+      W,
+      H,
+      gmRect,
+      corridor,
+      rooms,
+      cols,
+      rows,
+      gridY,
+      emptyAreaH,
+      gm,
+      source: typeof safeSnapshot.source === 'string' ? safeSnapshot.source : null,
+      loading: Boolean(safeSnapshot.loading)
+    }
   }
 
   global.BotOffice.computeLayout = computeLayout

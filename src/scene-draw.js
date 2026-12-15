@@ -2,9 +2,16 @@
   'use strict'
 
   const SH = global.BotOffice
-  const { STATE_COLORS, STATE_LABELS, hash } = SH
   const P = SH.parts
   const C = SH.chars
+
+  function stateColor(state) {
+    return SH.stateColor(state)
+  }
+
+  function stateLabel(state) {
+    return SH.stateLabel(state)
+  }
 
   function drawBackdrop(g, layout) {
     const { R } = g
@@ -41,10 +48,14 @@
   }
 
   function managerBubbleFor(state, t, phase, accent) {
-    if (state === 'blocked' || state === 'waiting') {
-      return { kind: 'alert', color: STATE_COLORS[state] }
+    const normalized = SH.normalizeState(state)
+    if (normalized === 'unknown') {
+      return { kind: 'unknown', color: stateColor(normalized) }
     }
-    if (state === 'working') {
+    if (normalized === 'blocked' || normalized === 'waiting') {
+      return { kind: 'alert', color: stateColor(normalized) }
+    }
+    if (normalized === 'working') {
       const cycle = ((t * 0.16 + phase * 0.3) % 1 + 1) % 1
       if (cycle < 0.62) return { kind: 'chart', color: accent }
     }
@@ -52,10 +63,14 @@
   }
 
   function workerBubbleFor(state, t, phase, rate) {
-    if (state === 'blocked' || state === 'waiting') {
-      return { kind: 'alert', color: STATE_COLORS[state] }
+    const normalized = SH.normalizeState(state)
+    if (normalized === 'unknown') {
+      return { kind: 'unknown', color: stateColor(normalized) }
     }
-    if (state === 'working') {
+    if (normalized === 'blocked' || normalized === 'waiting') {
+      return { kind: 'alert', color: stateColor(normalized) }
+    }
+    if (normalized === 'working') {
       const cycle = ((t * rate + phase * 0.25) % 1 + 1) % 1
       if (cycle < 0.58) return { kind: 'dots', color: '#63e39b' }
     }
@@ -117,7 +132,7 @@
   }
 
   function drawGMOffice(g, gm, snapshot, t) {
-    const { R } = g
+    const { R, T } = g
     const { rect, pal, wallH } = gm
     const { x, y, w, h } = rect
     const bubbles = []
@@ -163,7 +178,16 @@
     if (gm.lounge) P.drawSofa(g, gm.lounge, t)
 
     const manager = gm.generalManager
-    const subtitleParts = [STATE_LABELS[gm.state] || '空闲', `会话 ${manager.chats || 0}`]
+    const subtitleParts = []
+    if (gm.loading) {
+      subtitleParts.push('正在读取 Orca 实时状态…')
+    } else if (!manager) {
+      subtitleParts.push('缺少总经理 bot')
+    } else {
+      subtitleParts.push(stateLabel(gm.state))
+      const chats = typeof manager.chats === 'number' && Number.isFinite(manager.chats) ? manager.chats : 0
+      subtitleParts.push(`会话 ${chats}`)
+    }
     if (gm.extras.length > 0) subtitleParts.push(`助理 ${gm.extras.length}`)
     if (gm.helpers.length > 0) subtitleParts.push(`专项 ${gm.helpers.length}`)
     P.drawSign(g, {
@@ -182,18 +206,21 @@
     })
 
     const seat = gm.gmSeat
-    const gmBob = Math.sin(t * 2.1) > 0.5 ? -1 : 0
-    const gmTyping = gm.state === 'working'
-    const raised = gmTyping && (t * 0.9) % 5 > 3.6
-    C.drawManagerSprite(g, seat.x, seat.deskY + 5, {
-      palette: gm.palette,
-      state: gm.state,
-      bob: gmBob,
-      blink: C.blinkAt('gm-session', t),
-      raisedHand: raised
-    })
-    const gmBubble = managerBubbleFor(gm.state, t, 0.3, '#5fd3c0')
-    if (gmBubble) bubbles.push({ cx: seat.x, bottom: seat.deskY - 13, ...gmBubble, phase: 0.4 })
+    if (manager) {
+      const gmBob = Math.sin(t * 2.1) > 0.5 ? -1 : 0
+      const gmTyping = gm.state === 'working'
+      const raised = gmTyping && (t * 0.9) % 5 > 3.6
+      C.drawManagerSprite(g, seat.x, seat.deskY + 5, {
+        palette: gm.palette,
+        state: gm.state,
+        bob: gmBob,
+        blink: C.blinkAt('gm-session', t),
+        raisedHand: raised
+      })
+      const gmBubble = managerBubbleFor(gm.state, t, 0.3, '#5fd3c0')
+      if (gmBubble) bubbles.push({ cx: seat.x, bottom: seat.deskY - 13, ...gmBubble, phase: 0.4 })
+      if (gmTyping) drawTypingHands(g, seat.x, seat.deskY, t, 0.3, gm.palette)
+    }
 
     if (gm.extraSeat) {
       const es = gm.extraSeat
@@ -202,7 +229,7 @@
         palette: es.palette,
         state: es.state,
         bob,
-        blink: C.blinkAt(es.person.name || 'extra', t)
+        blink: C.blinkAt((es.person && es.person.name) || 'extra', t)
       })
       const bub = workerBubbleFor(es.state, t, es.phase, 0.26)
       if (bub) bubbles.push({ cx: es.x, bottom: es.deskY - 11, ...bub, phase: es.phase })
@@ -214,7 +241,7 @@
         palette: hs.palette,
         state: hs.state,
         bob,
-        blink: C.blinkAt(hs.worker.id || hs.worker.title || 'helper', t)
+        blink: C.blinkAt(hs.workerId || (hs.worker && hs.worker.title) || 'helper', t)
       })
       const bub = workerBubbleFor(hs.state, t, hs.phase, 0.24)
       if (bub) bubbles.push({ cx: hs.x, bottom: hs.deskY - 11, ...bub, phase: hs.phase })
@@ -237,15 +264,39 @@
       for (const hs of gm.helperSeats) {
         if (hs.state === 'working') drawTypingHands(g, hs.x, gm.helperDesk.y, t, hs.phase, hs.palette)
       }
+      if (gm.helperHidden > 0) {
+        const lw = Math.min(Math.max(72, gm.helperDesk.w - 8), 120)
+        const lx = gm.helperDesk.x + Math.round((gm.helperDesk.w - lw) / 2)
+        const ly = gm.helperDesk.y + 20
+        R(lx, ly, lw, 9, 'rgba(9, 15, 27, 0.82)')
+        R(lx, ly, lw, 1, '#a67f3f')
+        R(lx, ly + 8, lw, 1, 'rgba(0, 0, 0, 0.35)')
+        T(`另有 ${gm.helperHidden} 位专项 worker`, lx + lw / 2, ly + 5, {
+          size: 4.6,
+          weight: 600,
+          color: '#c8d6e8',
+          maxWidth: lw - 4,
+          minSize: 3.2
+        })
+      }
     }
-    if (gmTyping) drawTypingHands(g, seat.x, seat.deskY, t, 0.3, gm.palette)
 
     for (const b of bubbles) C.drawBubble(g, b.cx, b.bottom, b.kind, b.color, t, b.phase)
   }
 
+  function projectCountsText(room) {
+    if (room.totalWorkers === null) return '人数未知'
+    if (room.counts === null) return `共 ${room.totalWorkers} · 状态未知`
+    if (room.totalWorkers === 0) return '暂无 worker'
+    const counts = room.counts
+    const waiting = (counts.blocked || 0) + (counts.waiting || 0)
+    const unknownPart = counts.unknown > 0 ? ` / ${counts.unknown} 未知` : ''
+    return `${counts.working} 工作 / ${waiting} 等${unknownPart} · 共 ${room.totalWorkers}`
+  }
+
   function drawProjectOffice(g, room, t) {
     const { R, T } = g
-    const { rect, pal, project } = room
+    const { rect, pal } = room
     const { x, y, w, h } = rect
     const bubbles = []
 
@@ -270,38 +321,42 @@
       seed: 31 + room.index * 7
     })
 
-    const counts = room.counts
-    const waiting = (counts.blocked || 0) + (counts.waiting || 0)
-    const subtitle = `${STATE_LABELS[room.managerInstance.state] || '空闲'} · ${counts.working} 工作 / ${waiting} 等 · 共 ${room.totalWorkers}`
+    const managerStateText = stateLabel(room.managerState)
+    const countsText = projectCountsText(room)
     P.drawSign(g, {
       x: room.signRect.x,
       y: room.signRect.y,
       w: room.signRect.w,
       h: room.signRect.h,
-      title: project.managerName || project.name || '项目经理',
-      subtitle,
+      title: room.projectName,
+      subtitle: room.managerName,
+      detail: `${managerStateText} · ${countsText}`,
       accent: pal.accent,
       accentDark: pal.accentDark,
       accentSoft: pal.accentSoft,
       icon: pal.icon,
-      state: room.managerInstance.state
+      state: room.managerState,
+      titleSize: 8.4
     })
 
     P.drawPlant(g, room.roomPlant, t)
     P.drawCoffeeStation(g, room, t)
 
     const mgr = room.managerInstance
-    const mgrBob = Math.sin(t * 2.0 + mgr.phase) > 0.5 ? -1 : 0
-    const mgrTyping = mgr.state === 'working'
-    C.drawManagerSprite(g, mgr.seat.x, mgr.seat.deskY + 5, {
-      palette: mgr.palette,
-      state: mgr.state,
-      bob: mgrBob,
-      blink: C.blinkAt(project.managerName || 'manager', t),
-      raisedHand: mgrTyping && (t * 0.8 + mgr.phase) % 6 > 4.6
-    })
-    const mb = managerBubbleFor(mgr.state, t, mgr.phase, pal.accent)
-    if (mb) bubbles.push({ cx: mgr.seat.x, bottom: mgr.seat.deskY - 13, ...mb, phase: mgr.phase })
+    if (mgr) {
+      const mgrBob = Math.sin(t * 2.0 + mgr.phase) > 0.5 ? -1 : 0
+      const mgrTyping = mgr.state === 'working'
+      C.drawManagerSprite(g, mgr.seat.x, mgr.seat.deskY + 5, {
+        palette: mgr.palette,
+        state: mgr.state,
+        bob: mgrBob,
+        blink: C.blinkAt(room.managerName || 'manager', t),
+        raisedHand: mgrTyping && (t * 0.8 + mgr.phase) % 6 > 4.6
+      })
+      const mb = managerBubbleFor(mgr.state, t, mgr.phase, pal.accent)
+      if (mb) bubbles.push({ cx: mgr.seat.x, bottom: mgr.seat.deskY - 13, ...mb, phase: mgr.phase })
+      if (mgrTyping) drawTypingHands(g, mgr.seat.x, mgr.seat.deskY, t, mgr.phase, mgr.palette)
+    }
 
     for (const inst of room.instances) {
       if (inst.type === 'desk') {
@@ -310,15 +365,17 @@
           palette: inst.palette,
           state: inst.state,
           bob,
-          blink: C.blinkAt(inst.worker.id || inst.worker.title, t)
+          blink: C.blinkAt(inst.workerId || inst.worker.title, t)
         })
         const bub = workerBubbleFor(inst.state, t, inst.phase, 0.22)
         if (bub) bubbles.push({ cx: inst.seat.x, bottom: inst.seat.deskY - 11, ...bub, phase: inst.phase })
       } else {
         const pose = C.drawFloorCharacter(g, inst, t)
         let bub = null
-        if (inst.alert) {
-          bub = { kind: 'alert', color: STATE_COLORS[inst.state] || '#ffc857' }
+        if (inst.unknown || inst.state === 'unknown') {
+          bub = { kind: 'unknown', color: stateColor('unknown') }
+        } else if (inst.alert) {
+          bub = { kind: 'alert', color: stateColor(inst.state) }
         } else if (inst.state === 'working' || inst.work) {
           const cycle = ((t * 0.24 + inst.phase * 0.25) % 1 + 1) % 1
           if (cycle < 0.5) bub = { kind: 'dots', color: '#63e39b' }
@@ -333,7 +390,7 @@
       }
     }
 
-    P.drawManagerDesk(g, room.managerDesk, pal, `${project.name || ''} 经理`.trim() || '项目经理', t)
+    P.drawManagerDesk(g, room.managerDesk, pal, `${room.projectName} 经理`.trim() || '项目经理', t)
     const topSeats = room.seats.filter((s) => s.pod === 'top')
     const bottomSeats = room.seats.filter((s) => s.pod === 'bottom')
     P.drawDeskPod(g, room.topPod, topSeats, pal, t)
@@ -344,21 +401,27 @@
         drawTypingHands(g, inst.seat.x, inst.seat.deskY, t, inst.phase, inst.palette)
       }
     }
-    if (mgrTyping) drawTypingHands(g, mgr.seat.x, mgr.seat.deskY, t, mgr.phase, mgr.palette)
 
     for (const b of bubbles) C.drawBubble(g, b.cx, b.bottom, b.kind, b.color, t, b.phase)
 
-    if (room.hiddenCount > 0 || room.totalWorkers === 0) {
-      const label = room.totalWorkers === 0 ? '暂无 worker' : `另有 ${room.hiddenCount} 位 worker`
-      const cw = Math.min(Math.max(0, w - 94), 96)
+    let badge = null
+    if (room.totalWorkers === null) {
+      badge = { text: '人数未知', color: '#ffc857' }
+    } else if (room.totalWorkers === 0) {
+      badge = { text: '暂无 worker', color: '#9fb0c7' }
+    } else if (room.hiddenCount > 0) {
+      badge = { text: `另有 ${room.hiddenCount} 位 worker`, color: '#c8d6e8' }
+    }
+    if (badge) {
+      const cw = Math.min(Math.max(0, w - 94), 110)
       if (cw > 44) {
         R(x + 34, y + 135, cw, 10, 'rgba(9, 15, 27, 0.82)')
         R(x + 34, y + 135, cw, 1, pal.accentDark)
         R(x + 34, y + 144, cw, 1, 'rgba(0, 0, 0, 0.35)')
-        T(label, x + 34 + cw / 2, y + 140.2, {
+        T(badge.text, x + 34 + cw / 2, y + 140.2, {
           size: 4.7,
           weight: 600,
-          color: room.totalWorkers === 0 ? '#9fb0c7' : '#c8d6e8',
+          color: badge.color,
           maxWidth: cw - 4,
           minSize: 3.2
         })
@@ -374,13 +437,20 @@
     drawCorridor(g, layout.corridor, layout, t)
     for (const room of layout.rooms) drawProjectOffice(g, room, t)
     if (layout.rooms.length === 0) {
-      g.T('暂无项目经理 bot', SH.W / 2, layout.corridor.y + 48, {
+      let message = '暂无项目经理 bot'
+      if (layout.loading) message = '正在读取 Orca 实时状态…'
+      else if (layout.source === 'error') message = '实时数据读取失败'
+      g.T(message, SH.W / 2, layout.gridY + 26, {
         size: 11,
         weight: 700,
-        color: '#cfe0f5'
+        color: layout.source === 'error' ? '#ffc857' : '#cfe0f5',
+        maxWidth: SH.W - 60,
+        minSize: 7
       })
     }
   }
 
   SH.drawScene = drawScene
+  SH.managerBubbleFor = managerBubbleFor
+  SH.workerBubbleFor = workerBubbleFor
 })(window)

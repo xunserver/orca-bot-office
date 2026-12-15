@@ -12,12 +12,16 @@
   const FONT =
     '"Ark Pixel", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif'
 
+  const UNKNOWN_STATE = 'unknown'
+  const KNOWN_STATES = new Set(['working', 'blocked', 'waiting', 'idle', 'done', 'unknown'])
+
   const STATE_COLORS = {
     working: '#63e39b',
     blocked: '#ff7a7a',
     waiting: '#ffc857',
     idle: '#9fb4d4',
-    done: '#7f8fa8'
+    done: '#7f8fa8',
+    unknown: '#c792ea'
   }
 
   const STATE_LABELS = {
@@ -25,7 +29,20 @@
     blocked: '等待处理',
     waiting: '等待中',
     idle: '空闲',
-    done: '已完成'
+    done: '已完成',
+    unknown: '状态未知'
+  }
+
+  function normalizeState(value) {
+    return KNOWN_STATES.has(value) ? value : UNKNOWN_STATE
+  }
+
+  function stateColor(value) {
+    return STATE_COLORS[normalizeState(value)]
+  }
+
+  function stateLabel(value) {
+    return STATE_LABELS[normalizeState(value)]
   }
 
   const PROJECT_PALETTES = [
@@ -171,8 +188,12 @@
     ROOM_H,
     MAX_VISIBLE_WORKERS,
     FONT,
+    UNKNOWN_STATE,
     STATE_COLORS,
     STATE_LABELS,
+    normalizeState,
+    stateColor,
+    stateLabel,
     PROJECT_PALETTES,
     GM_PALETTE,
     SKIES,

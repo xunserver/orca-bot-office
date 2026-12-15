@@ -2,7 +2,7 @@
   'use strict'
 
   const SH = global.BotOffice
-  const { STATE_COLORS, hash } = SH
+  const { stateColor, hash } = SH
   const { drawSteam } = SH.parts
 
   function blinkAt(seed, t) {
@@ -48,7 +48,7 @@
     R(px - 3, torsoY, 6, torsoH, p.shirt)
     R(px - 3, torsoY + torsoH - 1, 6, 1, 'rgba(0, 0, 0, 0.16)')
     R(px - 1, torsoY, 2, 1, 'rgba(255, 255, 255, 0.5)')
-    R(px - 1, torsoY + 1, 2, 1, STATE_COLORS[o.state] || '#9fb4d4')
+    R(px - 1, torsoY + 1, 2, 1, stateColor(o.state))
 
     if (o.armUp) {
       R(px - 4, torsoY - 1, 1, 2, p.skin)
@@ -106,7 +106,7 @@
     R(px, ty + 1, 1, Math.min(3, th - 1), p.tie || '#f3c65a')
     R(px - 2, ty, 1, 2, p.suitDark || p.suit)
     R(px + 2, ty, 1, 2, p.suitDark || p.suit)
-    R(px - 3, ty + 3, 2, 1, STATE_COLORS[o.state] || '#9fb4d4')
+    R(px - 3, ty + 3, 2, 1, stateColor(o.state))
 
     R(px - 6, ty + 1, 2, 4, p.suit)
     R(px + 5, ty + 1, 2, 4, p.suit)
@@ -181,7 +181,7 @@
       R(bx, y + 1, 2, 3, color)
       R(bx, y + 4, 2, 1, 'rgba(24, 32, 51, 0.18)')
       R(bx, y + 5, 2, 1, color)
-    } else if (kind === 'wait') {
+    } else if (kind === 'wait' || kind === 'unknown') {
       T('?', cx + 0.5, y + h / 2 + 0.3, {
         size: 6,
         weight: 800,

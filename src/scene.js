@@ -3,6 +3,31 @@
 
   const SH = global.BotOffice
 
+  function normalizeSnapshot(next) {
+    if (!next || typeof next !== 'object') {
+      return {
+        schemaVersion: 2,
+        source: null,
+        loading: true,
+        error: null,
+        notes: [],
+        generalManager: null,
+        projects: [],
+        helpers: [],
+        extras: [],
+        unattributed: []
+      }
+    }
+    return {
+      ...next,
+      projects: Array.isArray(next.projects) ? next.projects : [],
+      helpers: Array.isArray(next.helpers) ? next.helpers : [],
+      extras: Array.isArray(next.extras) ? next.extras : [],
+      unattributed: Array.isArray(next.unattributed) ? next.unattributed : [],
+      notes: Array.isArray(next.notes) ? next.notes : []
+    }
+  }
+
   function createOfficeScene(canvas) {
     const ctx = canvas.getContext('2d')
     let snapshot = null
@@ -33,7 +58,7 @@
     }
 
     function setSnapshot(next) {
-      snapshot = next || { projects: [], generalManager: { name: '总经理', state: 'idle', chats: 0 } }
+      snapshot = normalizeSnapshot(next)
       layout = SH.computeLayout(snapshot)
       resize()
       render()

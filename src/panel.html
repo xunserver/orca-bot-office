@@ -30,7 +30,7 @@
         </div>
         <div class="controls">
           <span class="badge" id="source-badge" data-tone="loading" title="数据源状态">加载中…</span>
-          <span class="updated" id="updated-at">尚未更新</span>
+          <span class="updated" id="updated-at">正在连接 Orca…</span>
           <button class="btn" id="refresh-btn" type="button">刷新</button>
           <button class="btn" id="auto-btn" type="button" aria-pressed="true">自动刷新 · 开</button>
           <button class="btn" id="sample-btn" type="button" aria-pressed="false">示例数据</button>
@@ -38,6 +38,13 @@
       </header>
 
       <div class="statusbar" id="summary" aria-live="polite"></div>
+
+      <div class="notices hidden" id="notices">
+        <div class="notice sample hidden" id="sample-notice" role="status"></div>
+        <div class="notice stale hidden" id="stale-notice" role="alert"></div>
+        <div class="notice error hidden" id="error-notice" role="alert"></div>
+        <div class="notice partial hidden" id="partial-notice" role="status"></div>
+      </div>
 
       <main class="stage-wrap">
         <div class="stage" id="stage">
@@ -49,10 +56,12 @@
       <footer class="legend">
         <div class="legend-items">
           <span><i class="dot working"></i>工作中</span>
-          <span><i class="dot waiting"></i>等待 / 需关注</span>
+          <span><i class="dot blocked"></i>等待处理</span>
+          <span><i class="dot waiting"></i>等待中</span>
           <span><i class="dot idle"></i>空闲</span>
+          <span><i class="dot unknown"></i>状态未知</span>
           <span><i class="dot done"></i>已完成</span>
-          <span class="legend-note">小人物 = worker · 大人物 = 总经理 / 项目经理</span>
+          <span class="legend-note">小人物 = worker · 大人物 = 总经理 / 项目经理 · 仅统计当前宿主可确认直属归属</span>
         </div>
         <div class="legend-notes" id="data-notes"></div>
       </footer>
