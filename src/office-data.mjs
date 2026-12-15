@@ -106,7 +106,7 @@ export function mapDispatchState(worker) {
     return normalized === 'unknown' ? 'unknown' : normalized
   }
   if (inProgress) {
-    if (worker.liveness === 'live' || worker.terminalState === 'active') return 'working'
+    if (worker.liveness === 'live') return 'working'
     return 'unknown'
   }
   if (worker.state === 'stopped') return 'idle'
@@ -631,7 +631,7 @@ export function buildSnapshot(raw = {}) {
       const worktreeBot = worktree.bot ? String(worktree.bot) : null
       for (const agent of asArray(worktree.agents)) {
         if (!agent || typeof agent !== 'object') continue
-        const sid = normalizeId(agent.orcaSessionId)
+        const sid = normalizeId(agent.orcaSessionId) || parseSessionUuid(agent.paneKey)
         if (!sid) continue
         const entry = {
           agent,
@@ -696,7 +696,7 @@ export function buildSnapshot(raw = {}) {
     if (!sessionId) return { kind: 'unattributed', reason: 'missing session id' }
     const entry = worktreeAgents.get(sessionId)
     if (!entry) return { kind: 'unattributed', reason: 'session not found in worktree ps' }
-    if (entry.conflict) return { kind: 'unattributed', reason: 'session worktree conflict' }
+    if (entry.conflict) return { kind: 'unattributed', reason: 'attribution conflict' }
     if (!entry.parentSessionId) return { kind: 'unattributed', reason: 'no parent session' }
     const owner = chatOwner.get(entry.parentSessionId)
     if (!owner) {
@@ -710,11 +710,11 @@ export function buildSnapshot(raw = {}) {
       if (entry.worktreeBot && entry.worktreeBot !== owner.name) {
         return { kind: 'unattributed', reason: 'worktree bot conflict' }
       }
-      if (!managerNameSet.has(owner.name)) return { kind: 'unattributed', reason: 'manager missing' }
+      if (!managerNameSet.has(owner.name)) return { kind: 'unattributed', reason: 'attribution conflict' }
       return { kind: 'manager', managerName: owner.name }
     }
     if (owner.kind === 'gm') {
-      if (!gm) return { kind: 'unattributed', reason: 'general manager missing' }
+      if (!gm) return { kind: 'unattributed', reason: 'attribution conflict' }
       if (entry.worktreeBot && entry.worktreeBot !== owner.name) {
         return { kind: 'unattributed', reason: 'worktree bot conflict' }
       }
@@ -837,7 +837,7 @@ export function buildSnapshot(raw = {}) {
     if (person.attribution.kind === 'manager') {
       const list = managerWorkers.get(person.attribution.managerName)
       if (list) list.push(worker)
-      else unattributedWorkers.push({ ...worker, reason: 'manager missing' })
+      else unattributedWorkers.push({ ...worker, reason: 'attribution conflict' })
     } else if (person.attribution.kind === 'helper') {
       helperWorkers.push(worker)
     } else {
@@ -859,7 +859,11 @@ export function buildSnapshot(raw = {}) {
     }
     for (const manager of managers) {
       const result = matchByManager.get(manager.managerName)
-      if (result?.ambiguous) pushNote(`${manager.managerName} 匹配到多个项目，项目归属不明`)
+      if (result?.ambiguous) {
+        pushNote(`${manager.managerName} 匹配到多个项目，项目归属不明`)
+      } else if (result && !result.project && projectList.length > 0) {
+        pushNote(`${manager.managerName} 未匹配到项目元数据（project list 无对应项）`)
+      }
     }
   }
 

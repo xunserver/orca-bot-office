@@ -438,6 +438,10 @@ test('maps dispatch states and treats terminal task states as ended even with ac
     mapDispatchState({ state: 'ready', outcome: 'in_progress', liveness: 'live', terminalState: 'active' }),
     'working'
   )
+  assert.equal(
+    mapDispatchState({ state: 'ready', outcome: 'in_progress', terminalState: 'active' }),
+    'unknown'
+  )
   assert.equal(normalizeAgentState('working'), 'working')
   assert.equal(normalizeAgentState('weird'), 'unknown')
   assert.equal(isInFlightDispatch({ workerState: 'ready', dispatchStatus: 'dispatched' }), true)
@@ -581,6 +585,133 @@ test('supports worker-show enrichment when a dispatch lacks resource endpoint id
   assert.equal(pixel.totalWorkers, 1)
   assert.equal(pixel.workers[0].sessionId, sessionId)
   assert.equal(pixel.workers[0].state, 'working')
+})
+
+test('matches worktree agents by paneKey when orcaSessionId is absent', () => {
+  const snapshot = buildSnapshot(
+    rawFixture({
+      dispatches: [activeDispatch('ctx-pane-key', IDS.pixelWorker)],
+      agents: [],
+      worktrees: [
+        worktree('wt-pane-key', 'orca-bot-office', undefined, [
+          {
+            paneKey: `structured-agent-session-${IDS.pixelWorker}:pane`,
+            parentPaneKey: `structured-agent-session-${IDS.pixelHome}:parent`,
+            state: 'working',
+            taskTitle: '仅 paneKey worker',
+            updatedAt: 1000
+          }
+        ])
+      ]
+    })
+  )
+  assert.equal(snapshot.source, 'live')
+  const pixel = snapshot.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.workers[0].sessionId, IDS.pixelWorker)
+  assert.equal(pixel.workers[0].parentSessionId, IDS.pixelHome)
+  assert.equal(pixel.workers[0].title, '仅 paneKey worker')
+})
+
+test('does not infer working from terminalState active without projection and fills state from sessions', () => {
+  const dispatch = {
+    dispatchId: 'ctx-no-projection',
+    taskId: 'task-no-projection',
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    host: { kind: 'local', id: 'local' },
+    resource: {
+      endpointIncarnation: `structured:${IDS.pixelWorker}`,
+      worktreeId: 'wt-no-projection'
+    }
+  }
+  const base = (agents, worktreeAgents) =>
+    rawFixture({
+      dispatches: [dispatch],
+      agents,
+      worktrees: [worktree('wt-no-projection', 'orca-bot-office', undefined, worktreeAgents)]
+    })
+  const waiting = buildSnapshot(
+    base(
+      [
+        {
+          orcaSessionId: IDS.pixelWorker,
+          hostId: 'local',
+          agent: 'claude',
+          state: 'waiting',
+          workspace: '等待 worker',
+          title: '等待 worker',
+          updatedAt: 1000
+        }
+      ],
+      [wtAgent(IDS.pixelWorker, IDS.pixelHome, { state: 'working', taskTitle: '等待 worker' })]
+    )
+  )
+  assert.equal(
+    waiting.projects.find((p) => p.name === '像素办公室').workers[0].state,
+    'waiting'
+  )
+  const unknown = buildSnapshot(
+    base([], [wtAgent(IDS.pixelWorker, IDS.pixelHome, { state: 'unknown', taskTitle: '未知 worker' })])
+  )
+  assert.equal(
+    unknown.projects.find((p) => p.name === '像素办公室').workers[0].state,
+    'unknown'
+  )
+})
+
+test('notes managers that cannot match project metadata and keeps all unattributed reasons in the contract enum', () => {
+  const unmatchedBots = botsFixture.map((bot) =>
+    bot.name === '像素办公室 项目经理' ? { ...bot, specialty: '负责未登记领域交付。' } : bot
+  )
+  const unmatched = buildSnapshot(rawFixture({ bots: unmatchedBots, projectList: projectsFixture }))
+  const pixel = unmatched.projects.find((p) => p.name === '像素办公室')
+  assert.equal(pixel.projectId, null)
+  assert.equal(pixel.totalWorkers, 1)
+  assert.ok(
+    unmatched.notes.some(
+      (note) => note.includes('像素办公室 项目经理') && note.includes('未匹配到项目元数据')
+    )
+  )
+
+  const allowedReasons = new Set([
+    'other bot parent',
+    'indirect parent worker',
+    'indirect dispatch',
+    'unknown parent session',
+    'no parent session',
+    'session not found in worktree ps',
+    'worktree bot conflict',
+    'ambiguous parent chat',
+    'worktree ps unavailable',
+    'missing session id',
+    'missing host',
+    'attribution conflict'
+  ])
+  const live = buildSnapshot(rawFixture())
+  for (const worker of live.unattributed) {
+    assert.ok(allowedReasons.has(worker.reason), `unexpected unattributed reason: ${worker.reason}`)
+  }
+
+  const conflict = buildSnapshot(
+    rawFixture({
+      dispatches: [activeDispatch('ctx-worktree-conflict', IDS.pixelWorker)],
+      agents: [],
+      worktrees: [
+        worktree('wt-a', 'orca-bot-office', undefined, [
+          wtAgent(IDS.pixelWorker, IDS.pixelHome, { taskTitle: '冲突会话' })
+        ]),
+        worktree('wt-b', 'orca-bot-office', undefined, [
+          wtAgent(IDS.pixelWorker, IDS.pixelHome, { taskTitle: '冲突会话' })
+        ])
+      ]
+    })
+  )
+  assert.equal(conflict.source, 'partial')
+  assert.equal(conflict.unattributed.length, 1)
+  assert.equal(conflict.unattributed[0].reason, 'attribution conflict')
+  assert.ok(conflict.notes.some((note) => note.includes('出现在多个工作区')))
 })
 
 test('keeps rooms with zero workers distinct from unknown counts', () => {
