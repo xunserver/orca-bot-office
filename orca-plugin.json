@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "bot-office",
+  "name": "像素 Bot 办公室",
+  "version": "0.1.0",
+  "description": "以像素动画展示 Orca 中总经理、项目经理与 worker 的实时办公室画面。",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "office",
+        "title": "Bot 办公室",
+        "icon": "bot",
+        "entry": "src/panel.html"
+      }
+    ]
+  }
+}

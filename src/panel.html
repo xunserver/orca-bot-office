@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>像素 Bot 办公室</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true">
+              <rect x="0" y="0" width="12" height="12" fill="#172233" />
+              <rect x="5" y="1" width="2" height="2" fill="#f2b84b" />
+              <rect x="3" y="3" width="6" height="5" fill="#f2b84b" />
+              <rect x="4" y="4" width="1" height="2" fill="#172233" />
+              <rect x="7" y="4" width="1" height="2" fill="#172233" />
+              <rect x="5" y="7" width="2" height="1" fill="#58c2a8" />
+              <rect x="2" y="8" width="8" height="2" fill="#3d4c66" />
+              <rect x="1" y="4" width="1" height="2" fill="#d98cb3" />
+              <rect x="10" y="4" width="1" height="2" fill="#5fd3c0" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>BOT 办公室</h1>
+            <p class="subtitle">ORCA 多 AGENT 协作实景 · 像素版</p>
+          </div>
+        </div>
+        <div class="controls">
+          <span class="badge" id="source-badge" data-tone="loading" title="数据源状态">加载中…</span>
+          <span class="updated" id="updated-at">尚未更新</span>
+          <button class="btn" id="refresh-btn" type="button">刷新</button>
+          <button class="btn" id="auto-btn" type="button" aria-pressed="true">自动刷新 · 开</button>
+          <button class="btn" id="sample-btn" type="button" aria-pressed="false">示例数据</button>
+        </div>
+      </header>
+
+      <div class="statusbar" id="summary" aria-live="polite"></div>
+
+      <main class="stage-wrap">
+        <div class="stage" id="stage">
+          <canvas id="office-canvas" aria-label="像素风格 Bot 办公室实时画面"></canvas>
+          <div class="stage-loading" id="loading-note">正在读取 Orca 实时状态…</div>
+        </div>
+      </main>
+
+      <footer class="legend">
+        <div class="legend-items">
+          <span><i class="dot working"></i>工作中</span>
+          <span><i class="dot waiting"></i>等待 / 需关注</span>
+          <span><i class="dot idle"></i>空闲</span>
+          <span><i class="dot done"></i>已完成</span>
+          <span class="legend-note">小人物 = worker · 大人物 = 总经理 / 项目经理</span>
+        </div>
+        <div class="legend-notes" id="data-notes"></div>
+      </footer>
+    </div>
+
+    <script src="scene-shared.js"></script>
+    <script src="scene-parts.js"></script>
+    <script src="scene-chars.js"></script>
+    <script src="scene-layout.js"></script>
+    <script src="scene-draw.js"></script>
+    <script src="scene.js"></script>
+    <script src="panel.js"></script>
+  </body>
+</html>
