@@ -2611,7 +2611,7 @@ test('rAF frame callback keeps scheduling after a draw exception', async () => {
 })
 
 test('sample failure after live success keeps sample identity and never reports live staleness', async () => {
-  const h = createPanelHarness()
+  const h = createPanelHarness({ recordOps: true })
   await h.advance(1000)
   const live = makeSnapshot({
     projects: [project(0, '实时项目', { workers: [worker('r1', '实时 worker', 'working')] })]
@@ -2621,6 +2621,7 @@ test('sample failure after live success keeps sample identity and never reports 
 
   h.elements['sample-btn'].click()
   assert.equal(h.requests.length, 2)
+  h.ctx.ops.length = 0
   await h.fail(1, '示例源读取失败')
   assert.equal(h.api.getState().mode, 'sample')
   assert.equal(h.api.getState().stale, false)
@@ -2628,6 +2629,9 @@ test('sample failure after live success keeps sample identity and never reports 
   assert.equal(h.elements['source-badge'].textContent.includes('过期'), false)
   assert.match(h.elements['source-badge'].textContent, /示例数据/)
   assert.equal(h.elements['source-badge'].dataset.tone, 'sample')
+  assert.match(summaryText(h), /示例数据/)
+  assert.equal(opsHaveText(h.ctx.ops, '实时数据读取失败'), false)
+  assert.equal(opsHaveText(h.ctx.ops, '示例数据读取失败'), true)
   assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
   assert.match(h.elements['sample-notice'].textContent, /示例数据/)
   assert.equal(h.elements['stale-notice'].classList.contains('hidden'), true)

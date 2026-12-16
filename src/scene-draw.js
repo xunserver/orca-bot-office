@@ -862,7 +862,9 @@
     if (layout.rooms.length === 0) {
       let message = '暂无项目经理 bot'
       if (layout.loading) message = layout.loadingText || '正在读取 Orca 实时状态…'
-      else if (layout.source === 'error') message = '实时数据读取失败'
+      else if (layout.source === 'error') {
+        message = layout.mode === 'sample' ? '示例数据读取失败' : '实时数据读取失败'
+      }
       g.T(message, SH.W / 2, layout.gridY + 26, {
         size: 11,
         weight: 700,
