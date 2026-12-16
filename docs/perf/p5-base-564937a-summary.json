@@ -1,0 +1,109 @@
+{
+  "label": "p5-base-564937a",
+  "mode": "auto",
+  "platform": {
+    "system": "Linux",
+    "release": "6.8.0-151-generic",
+    "machine": "x86_64",
+    "cpus": 8
+  },
+  "wallSeconds": 601.8,
+  "cpuSecondsTotal": 436.99,
+  "cpuSecPerMin": 43.57,
+  "peakTreeRssMiB": 1202.57,
+  "peakProcessRssMiB": 261.27,
+  "maxProcessCount": 11,
+  "procSamples": 1169,
+  "load1Before": 1.01,
+  "load1After": 11.21,
+  "snapshots": {
+    "rows": 86,
+    "live": 86,
+    "sources": {
+      "live": 86
+    },
+    "ms": {
+      "n": 86,
+      "p50": 2937.79,
+      "p95": 4094.95,
+      "max": 5526.87
+    },
+    "nodeCpuMs": {
+      "n": 86,
+      "p50": 67.85,
+      "p95": 115.61,
+      "max": 134.16
+    },
+    "nodeCpuSecTotal": 6.12,
+    "nodeRssMiB": {
+      "n": 86,
+      "p50": 230.11,
+      "p95": 252.47,
+      "max": 256.9
+    },
+    "treeRssMiB": {
+      "n": 86,
+      "p50": 793.8,
+      "p95": 815.6,
+      "max": 820.26
+    },
+    "processesAtSnapshot": {
+      "n": 86,
+      "p50": 7,
+      "p95": 7,
+      "max": 7
+    },
+    "calls": {
+      "n": 86,
+      "p50": 17,
+      "p95": 17,
+      "max": 17
+    }
+  },
+  "page": {
+    "durationMs": 600858,
+    "requests": 86,
+    "ready": 86,
+    "readyLive": 86,
+    "pollsPerMin": 8.59,
+    "m2Ms": {
+      "n": 86,
+      "p50": 2984.7,
+      "p95": 4131.1,
+      "max": 5565.7
+    },
+    "navigationFirstReadyMs": 2109.9,
+    "requestIntervalMs": {
+      "n": 85,
+      "p50": 6959.9,
+      "p95": 8111.7,
+      "max": 9550.1
+    },
+    "readyIntervalMs": {
+      "n": 85,
+      "p50": 6983.1,
+      "p95": 8116.3,
+      "max": 9548.0
+    },
+    "frameDeltaMs": {
+      "n": 6074,
+      "p50": 100.0,
+      "p95": 100.3,
+      "max": 112.7
+    },
+    "drawMs": {
+      "n": 6075,
+      "p50": 2,
+      "p95": 4.1,
+      "max": 13.6
+    },
+    "panelState": {
+      "source": "live",
+      "mode": "auto",
+      "auto": true,
+      "loading": false,
+      "error": null,
+      "stale": false
+    }
+  }
+}

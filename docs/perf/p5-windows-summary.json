@@ -1,0 +1,240 @@
+{
+  "environment": {
+    "linux_host": "Linux 6.8.0-151-generic x86_64, 8 vCPU, Node v24.21.0, Orca CLI 1.4.301, Playwright 1.65.1, Chromium Headless Shell 160.0.8195.19 (1259), 900x720 DPR1 dark, --disable-gpu",
+    "windows_host": "paired environment windows, Orca Desktop Windows, Orca CLI 1.4.308; plugin xunserver.bot-office 0.1.0 commit 366aafefbc79867380f9f4ca60b8149764986ff1; Windows session 2 state Disc (disconnected)"
+  },
+  "plugin_update": {
+    "from_commit": "a7a24ece129b99d1c1331065330f55c77a902f2f",
+    "to_commit": "366aafefbc79867380f9f4ca60b8149764986ff1",
+    "approval": "kept (no approval_required; existing authorization reused)",
+    "resolved_content_hash": "7ec601b66a9692d3c51d75e70cb827c13452f8c6310aa9dbd5586b1d1d6d9661",
+    "status": "running",
+    "restarts": 0,
+    "commands": [
+      "openOffice"
+    ],
+    "statusBarItems": [
+      "office"
+    ],
+    "capabilities": []
+  },
+  "windows_desktop_verification": {
+    "shots": [
+      {
+        "path": "shots/p5-candidate-all-light.png",
+        "width": 1400,
+        "height": 1292,
+        "theme": "light",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-all-dark.png",
+        "width": 1400,
+        "height": 1292,
+        "theme": "dark",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-narrow-light.png",
+        "width": 900,
+        "height": 1292,
+        "theme": "light",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-narrow-dark.png",
+        "width": 900,
+        "height": 1292,
+        "theme": "dark",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-statusbar-light.png",
+        "width": 2560,
+        "height": 24,
+        "theme": "light",
+        "themeApplied": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-statusbar-dark.png",
+        "width": 2560,
+        "height": 24,
+        "theme": "dark",
+        "themeApplied": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-anim-frame1.png",
+        "width": 900,
+        "height": 1292,
+        "theme": "dark",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      },
+      {
+        "path": "shots/p5-candidate-anim-frame2.png",
+        "width": 900,
+        "height": 1292,
+        "theme": "dark",
+        "themeApplied": true,
+        "settled": true,
+        "errors": []
+      }
+    ],
+    "animation_frame_diff": {
+      "scene_region_y_110_1280_diff_pixels": 22081,
+      "scene_total_pixels": 1053000,
+      "ratio": 0.021,
+      "header_diff_pixels": 6657,
+      "full_diff_pixels": 28738,
+      "full_ratio": 0.0247
+    },
+    "status_bar_log_events_utc": [
+      "2026-12-16T16:40:03.899Z",
+      "2026-12-16T16:55:08.866Z",
+      "2026-12-16T17:02:59.808Z"
+    ],
+    "uia_statusbar_name": "办公室, 像素 Bot 办公室 · 点击展开右侧栏并选中 Bot 办公室",
+    "toolbar_toggle_visible_supported_patterns": "切换右侧边栏 [Invoke, ScrollItem]",
+    "desktop_control_block": {
+      "windows_session": "Session 2 Disc (disconnected); console session 3 Conn; session 2 not interactive for physical input",
+      "powershell_input": "SetCursorPos/mouse_event/SendKeys failed (access denied / false); UIA shell Invoke worked",
+      "orca_computer": "win32 provider present, but paired client lacks desktop-control permission (listApps/listWindows/getAppState forbidden)",
+      "panel_webview_observe": "panel HTML UIA TogglePattern flipped provider state without DOM effect; auto refresh label showed on but timestamp stalled >2min in disconnected session; host panel shots still settled live; canvas blank in --window capture but full in --panel shots"
+    },
+    "local_panel_checks": {
+      "scroll_900x720": {
+        "clientHeight": 720,
+        "scrollHeight": 968,
+        "maxScrollY": 248,
+        "clientWidth": 900,
+        "scrollWidth": 900,
+        "canvas_rect": {
+          "top": 121,
+          "bottom": 886,
+          "w": 862,
+          "h": 766
+        },
+        "after_wheel_scrollY": 248,
+        "legend_visible": true,
+        "protocol": "Playwright real src/panel.html with live snapshot, 900x720 DPR1 dark"
+      },
+      "sample_toggle": {
+        "live_badge": "实时数据",
+        "sample_badge": "示例数据 · 手动",
+        "sample_summary": "总经理1项目经理3worker17工作中6等待处理0等待中2空闲4未知状态0已完成5专项 worker1其他 bot1示例数据手动",
+        "back_badge": "实时数据",
+        "protocol": "Playwright real src/panel.html click #sample-btn with live/sample mock host"
+      },
+      "host_act_block": "orca plugin shot --act refused: shot --act drives components panels only; this panel is html"
+    }
+  },
+  "windows_driven_steady_10min": {
+    "protocol": "10-minute host-driven real panel shots via orca plugin shot --environment windows --panel office --width 900 every ~7s (disconnected session auto timers suspended); WMI Win32_Process sample every 1s for Orca.exe tree",
+    "duration_s": 600.3,
+    "driver_shots": 91,
+    "driver_all_ok_settled": true,
+    "driver_errors": 0,
+    "driver_width_height": {
+      "width": 900,
+      "height": 1292
+    },
+    "driver_shot_duration_s": {
+      "p50": 0.88,
+      "p95": 1.23,
+      "max": 1.63
+    },
+    "driver_start_interval_s": {
+      "p50": 6.99,
+      "p95": 7.25,
+      "min": 0.67,
+      "max": 7.62
+    },
+    "polls_per_min": 9.1,
+    "wmi_samples": 572,
+    "max_live_process_count": 15,
+    "live_working_set_MiB": {
+      "min": 1905.0,
+      "p50": 2404.6,
+      "p95": 2953.1,
+      "max": 3122.4
+    },
+    "max_single_process_WS_MiB": 1081.0,
+    "max_single_process_kind": "gpu",
+    "observed_cpu_window_sec": {
+      "total": 234.04,
+      "cpu_sec_per_min": 23.39,
+      "plugin": 18.64,
+      "renderer": 37.91,
+      "main": 70.59,
+      "gpu": 35.52,
+      "cli_unique_seen": 392
+    },
+    "cpu_note": "1s WMI sampling tracks per-PID CPU delta within window; short-lived CLI children are only partially observed, so total is a lower-bound estimate; 91 shots x 17 expected CLI calls = 1547 vs 392 observed unique CLI PIDs"
+  },
+  "windows_toggle_restart_10_cycles": {
+    "protocol": "Windows resources\\\\bin\\\\orca.exe plugin restart xunserver.bot-office 10 times, 1.5s after sampling Orca.exe tree via WMI; before/after each cycle",
+    "all_restarts_exit_ok": true,
+    "rows": [
+      {
+        "cycle": 1,
+        "phase": "before",
+        "treeWS_MiB": 1681.4,
+        "pluginCount": 1,
+        "pluginWS_MiB": 151.0,
+        "rendererWS_MiB": 798.0,
+        "mainWS_MiB": 374.2
+      },
+      {
+        "cycle": 1,
+        "phase": "after",
+        "treeWS_MiB": 1527.7,
+        "pluginCount": 0,
+        "pluginWS_MiB": 0.0,
+        "rendererWS_MiB": 798.4,
+        "mainWS_MiB": 371.1
+      },
+      {
+        "cycle": 4,
+        "phase": "after",
+        "treeWS_MiB": 2236.2,
+        "pluginPid": 13968,
+        "pluginWS_MiB": 140.8,
+        "pluginCpuSec": 0.297,
+        "rendererWS_MiB": 801.1,
+        "mainWS_MiB": 374.3
+      },
+      {
+        "cycle": 7,
+        "phase": "after",
+        "treeWS_MiB": 2216.0,
+        "pluginPid": 20164,
+        "pluginWS_MiB": 142.9,
+        "pluginCpuSec": 0.5,
+        "rendererWS_MiB": 803.5,
+        "mainWS_MiB": 384.0
+      },
+      {
+        "cycle": 10,
+        "phase": "after",
+        "treeWS_MiB": 2066.4,
+        "pluginPid": 29784,
+        "pluginWS_MiB": 141.1,
+        "pluginCpuSec": 0.234,
+        "rendererWS_MiB": 804.0,
+        "mainWS_MiB": 763.1
+      }
+    ],
+    "note": "Worker starts lazily after restart, so some 1.5s-after samples show no plugin process; when active plugin WS 140.8-142.9 MiB (plus 151.0 before first restart), main WS mostly 371-387 MiB with one transient 763.1, renderer WS 798.0->804.0 MiB (+6 MiB over 10 cycles); no continuous growth across restarts."
+  }
+}

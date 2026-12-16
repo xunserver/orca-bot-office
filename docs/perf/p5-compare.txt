@@ -1,0 +1,27 @@
+P5 Linux 10-minute steady auto (baseline 564937a vs candidate 366aafe/fab5558)
+wall_s baseline=601.8 candidate=604.8; load1 baseline 1.01->11.21 candidate 6.32->4.20
+metric                             baseline    candidate    ratio
+M1 snapshot ms P50                  2937.79      2062.78    0.702
+M1 snapshot ms P95                  4094.95      3357.95    0.820
+M2 request->ready ms P50            2984.70      2095.60    0.702
+M2 request->ready ms P95            4131.10      3387.60    0.820
+Node CPU ms/cycle P50                 67.85        71.16    1.049
+Node CPU ms/cycle P95                115.61       118.04    1.021
+Node RSS MiB P50                     230.11       230.89    1.003
+Node RSS MiB P95                     252.47       238.45    0.944
+Tree RSS MiB P50                     793.80       774.96    0.976
+Tree RSS MiB P95                     815.60       801.23    0.982
+Peak tree RSS MiB                   1202.57      1186.00    0.986
+Peak process RSS MiB                 261.27       240.11    0.919
+Max process count                        11           11    1.000
+Process-tree CPU sec/min              43.57        50.72    1.164
+Process-tree CPU total sec           436.99       511.30    1.170
+CPU sec/poll (total/rows)              5.08         5.22    1.027
+Polls per min (requests)               8.59         9.74    1.134
+Request interval P50 ms             6959.90      6071.20    0.872
+Request interval P95 ms             8111.70      7367.30    0.908
+drawScene ms P50                       2.00         1.10    0.550
+drawScene ms P95                       4.10         2.10    0.512
+Frame delta ms P50                   100.00       100.00    1.000
+Frame delta ms P95                   100.30       100.70    1.004
+snapshots (live/total)                   86           98    1.140
