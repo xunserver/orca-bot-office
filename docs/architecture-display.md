@@ -234,7 +234,7 @@ orca plugin test . --json
 
 - `validate`：正常退出、`valid:true`、`errors:[]`；核对 `engines.orca` 为 `>=1.4.248`、`contributes.commands` 含 `openOffice`、`contributions` 含 statusBarItems、`capabilities` 无新增。
 - `check`：正常退出、无错误；HTML 面板可渲染（不依赖状态栏入口点击验证界面；界面通过性由实机证据判断）。
-- `test`：Linux headless 若仍缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`，记录阻塞并在资源完整环境/Windows 复测；本地等价运行 `node .orca/tools/x/y/z/cli/index.js plugin test . --json`，要求实际执行、原有 73 项 + 新增测试全部通过且零失败。
+- `test`：Linux headless 若仍缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`，记录阻塞并在资源完整环境/Windows 复测；本地等价运行 `node .orca/tools/x/y/z/cli/index.js plugin test . --json`，要求实际执行、原有 73 项 + 新增测试全部通过且零失败。
 - 确认面板文件在 git diff 中无改动（或仅有经批准的非功能文案变更）；预览四图可继续用 `scripts/preview-shot.mjs` 做本地自检（不替代 Windows 实机图）。
 
 ### 5.2 CLI 命令处理器单测（注入 `runCli`/`pluginList`/`now`/`log`）

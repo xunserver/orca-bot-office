@@ -35,7 +35,7 @@
 
 ### 实测环境与命令
 
-- 环境：linux 本机，`orca` 位于 `/home/xun/.config/orca/cli/bin/orca`，`orca --version` = `1.4.301`；`orca host list --json` 返回本机 `host.kind=local`、`host.id=local`。插件 trusted-worker 进程内 `ORCA_CLI_COMMAND`、`ORCA_CLI_BIN_DIR` 已设置。
+- 环境：linux 本机，`orca` 位于 `<orca-cli-path>`，`orca --version` = `1.4.301`；`orca host list --json` 返回本机 `host.kind=local`、`host.id=local`。插件 trusted-worker 进程内 `ORCA_CLI_COMMAND`、`ORCA_CLI_BIN_DIR` 已设置。
 - 只读执行并核对：`orca bot list --json`、`orca project list --json`、`orca agent list --json`、`orca orchestration worker-list --full --json`、`orca orchestration worker-list --full --json --cursor <nextCursor>`、`orca orchestration worker-show --dispatch <id> --full --json`、`orca bot chats --bot <name> --all --json`、`orca worktree ps --json`（含 `--limit 200`）、`orca host list --json`，以上均退出 0。另用不存在的 bot/dispatch/环境参数确认失败结构（退出 1）。
 - 脱敏约定：下文用 `<home>` 代替用户主目录，长 UUID 用前缀 `…` 缩写；真实会话与派发 ID 仅用于本机对照，不写入外部请求。
 
@@ -219,7 +219,7 @@
   - `node .orca/tools/x/y/z/cli/index.js plugin test . --json`：原 11 项测试替换为 28 项，28/28 通过（覆盖 T0 归属链、像素办公室回归、分页、>10 经理、多经理同项目、空/部分/失败/示例、入口异常）。
   - `orca plugin validate . --json`：退出 0，`valid:true`，`errors:[]`。
   - `orca plugin check . --json`：退出 0，`valid:true`，`errors:[]`。
-  - `orca plugin test . --json`：仍退出 1，`ERR_MODULE_NOT_FOUND` 缺少 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（headless 环境阻塞，与文档前文一致；本地资源副本测试已通过）。
+  - `orca plugin test . --json`：仍退出 1，`ERR_MODULE_NOT_FOUND` 缺少 `<orca-resources>/plugins/declarative/orca-test-register.mjs`（headless 环境阻塞，与文档前文一致；本地资源副本测试已通过）。
   - 真实只读冒烟：`collectSnapshot({mode:'auto'})` 返回 `source:live`，4 间经理室、5 名在途 worker，像素办公室 worker 正确归属。
 
 ## 任务与合入顺序
@@ -261,7 +261,7 @@
 | --- | --- |
 | `orca plugin validate . --json` | 旧版通过。T3/T5 检查正常退出、成功、清单有效、插件键和受信入口符合预期。 |
 | `orca plugin check . --json` | 旧版通过。T3/T5 检查正常退出、成功且无检查错误。HTML 的空组件树不能证明界面可用。 |
-| `orca plugin test . --json` | 当前 headless 缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`，报 `ERR_MODULE_NOT_FOUND`。保留失败记录，T5 本机补齐匹配资源后重跑，须正常退出、成功、发现并执行预期用例且零失败。 |
+| `orca plugin test . --json` | 当前 headless 缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`，报 `ERR_MODULE_NOT_FOUND`。保留失败记录，T5 本机补齐匹配资源后重跑，须正常退出、成功、发现并执行预期用例且零失败。 |
 
 **Headless 自检边界。** README 记录开发加载报 `Plugin service is not available on this runtime`，截图报 `Showing plugin panels is only available in the Orca desktop app`。当前无法完成桌面加载、打开、实图验证。有本地资源副本时可运行 `node .orca/tools/x/y/z/cli/index.js plugin test . --json`，历史 11/11 只覆盖旧断言。可用以下命令预检布局，分别替换为 light 和 dark。核对输出来源与末排，模拟通道无法证明宿主权限、真实主题事件、持续刷新或官方测试通过。
 

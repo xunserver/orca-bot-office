@@ -81,7 +81,7 @@ const botsFixture = [
     name: '像素办公室 项目经理',
     agent: 'claude',
     paused: false,
-    specialty: '负责像素办公室插件项目 orca-bot-office（本地目录 /home/xun/Project/orca-bot-office，Orca 项目…',
+    specialty: '负责像素办公室插件项目 orca-bot-office（本地目录 /workspace/Project/orca-bot-office，Orca 项目…',
     chats: { count: 1 }
   },
   {
@@ -229,7 +229,7 @@ function worktree(worktreeId, repo, bot, agents, hostId = 'local') {
 
 function worktreesFixture() {
   return [
-    worktree('4cd25073::/home/xun/Project/orca-bot-office', 'orca-bot-office', undefined, [
+    worktree('4cd25073::/workspace/Project/orca-bot-office', 'orca-bot-office', undefined, [
       wtAgent(IDS.pixelWorker, IDS.pixelHome, { taskTitle: '开发 T0+T1：数据采集与统计' }),
       wtAgent(IDS.gmWorker, IDS.gm, { taskTitle: '专项 worker · 像素办公室' }),
       wtAgent(IDS.assistantWorker, IDS.assistantHome, { taskTitle: '助理 worker' }),
@@ -238,14 +238,14 @@ function worktreesFixture() {
       wtAgent(IDS.histWorker, IDS.pixelHome, { state: 'done', taskTitle: '历史完成 worker' }),
       wtAgent(IDS.indirectDispatchWorker, IDS.pixelHome, { taskTitle: '间接派发 worker' })
     ]),
-    worktree('c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal', 'xui', 'xui 项目经理', [
+    worktree('c0ace401::/workspace/orca/workspaces/xui/xui-p4-grid-terminal', 'xui', 'xui 项目经理', [
       wtAgent(IDS.xuiWorker, IDS.xuiP4, { taskTitle: 'P4 统一修复' })
     ]),
-    worktree('31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04', 'ai-rd-platform', '研发平台 项目经理', [
+    worktree('31215f6d::/workspace/orca/workspaces/ai-rd-platform/req-1-v1-t04', 'ai-rd-platform', '研发平台 项目经理', [
       wtAgent(IDS.rdWorker, IDS.rdHome, { taskTitle: 'T10 提交库' }),
       wtAgent(IDS.rdUnknown, IDS.rdHome, { state: 'done', taskTitle: '未知状态 worker' })
     ]),
-    worktree('31215f6d::/home/xun/Project/ai-rd-platform', 'ai-rd-platform', '研发平台 项目经理', [
+    worktree('31215f6d::/workspace/Project/ai-rd-platform', 'ai-rd-platform', '研发平台 项目经理', [
       wtAgent(IDS.conflictWorker, IDS.xuiHome, { taskTitle: '冲突 worker' })
     ])
   ]
@@ -256,7 +256,7 @@ function activeDispatch(id, sessionId, overrides = {}) {
     activity = 'working',
     parent = null,
     host = { kind: 'local', id: 'local' },
-    worktreeId = '4cd25073::/home/xun/Project/orca-bot-office',
+    worktreeId = '4cd25073::/workspace/Project/orca-bot-office',
     extra = {}
   } = overrides
   return {
@@ -289,22 +289,22 @@ function dispatchesFixture() {
   return [
     activeDispatch('ctx-pixel', IDS.pixelWorker),
     activeDispatch('ctx-xui', IDS.xuiWorker, {
-      worktreeId: 'c0ace401::/home/xun/orca/workspaces/xui/xui-p4-grid-terminal'
+      worktreeId: 'c0ace401::/workspace/orca/workspaces/xui/xui-p4-grid-terminal'
     }),
     activeDispatch('ctx-rd', IDS.rdWorker, {
       activity: 'unknown',
-      worktreeId: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04'
+      worktreeId: '31215f6d::/workspace/orca/workspaces/ai-rd-platform/req-1-v1-t04'
     }),
     activeDispatch('ctx-rd-unknown', IDS.rdUnknown, {
       activity: 'unknown',
-      worktreeId: '31215f6d::/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04'
+      worktreeId: '31215f6d::/workspace/orca/workspaces/ai-rd-platform/req-1-v1-t04'
     }),
     activeDispatch('ctx-gm-helper', IDS.gmWorker),
     activeDispatch('ctx-assistant', IDS.assistantWorker),
     activeDispatch('ctx-indirect', IDS.indirectWorker),
     activeDispatch('ctx-orphan', IDS.orphanWorker),
     activeDispatch('ctx-conflict', IDS.conflictWorker, {
-      worktreeId: '31215f6d::/home/xun/Project/ai-rd-platform'
+      worktreeId: '31215f6d::/workspace/Project/ai-rd-platform'
     }),
     activeDispatch('ctx-parented', IDS.indirectDispatchWorker, { parent: 'ctx-parent-dispatch' }),
     activeDispatch('ctx-remote', IDS.remoteWorker, {
@@ -376,9 +376,9 @@ test('extracts aliases from specialty and matches project paths', () => {
     { id: 'rd', aliases: ['研发平台', 'ai-rd-platform'] },
     { id: 'xui', aliases: ['xui'] }
   ]
-  assert.equal(matchProject('/home/xun/orca/workspaces/ai-rd-platform/req-1-v1-t04', projects)?.id, 'rd')
-  assert.equal(matchProject('/home/xun/orca/workspaces/xui/xui-p4-grid-terminal', projects)?.id, 'xui')
-  assert.equal(matchProject('/home/xun/orca/workspaces/xunserver/review-151', projects), null)
+  assert.equal(matchProject('/workspace/orca/workspaces/ai-rd-platform/req-1-v1-t04', projects)?.id, 'rd')
+  assert.equal(matchProject('/workspace/orca/workspaces/xui/xui-p4-grid-terminal', projects)?.id, 'xui')
+  assert.equal(matchProject('/workspace/orca/workspaces/xunserver/review-151', projects), null)
 })
 
 test('matches managers to project list entries and reports ambiguous matches', () => {
@@ -1700,14 +1700,14 @@ test('keeps separate rooms for multiple managers mapped to the same project', ()
 })
 
 test('collectSnapshot follows a bot server selector across all environment-scoped CLI calls', async () => {
-  assert.equal(extractBotServerSelector([{ server: { name: 'fallback', on: '10.0.0.42' } }]), '10.0.0.42')
-  assert.equal(extractBotServerSelector([{ server: { name: '10.0.0.43' } }]), '10.0.0.43')
+  assert.equal(extractBotServerSelector([{ server: { name: 'fallback', on: 'remote-host-a' } }]), 'remote-host-a')
+  assert.equal(extractBotServerSelector([{ server: { name: 'remote-host-b' } }]), 'remote-host-b')
   assert.equal(extractBotServerSelector([{ name: 'local-bot' }]), null)
 
   const probeBots = [
     ...botsFixture.map((bot) => ({
       ...bot,
-      server: { name: '10.0.0.42', on: '10.0.0.42' }
+      server: { name: 'remote-host-a', on: 'remote-host-a' }
     })),
     {
       id: 'bot-local-probe',
@@ -1715,7 +1715,7 @@ test('collectSnapshot follows a bot server selector across all environment-scope
       agent: 'claude',
       paused: false,
       specialty: '仅初始本机探测返回',
-      server: { name: '10.0.0.42', on: '10.0.0.42' }
+      server: { name: 'remote-host-a', on: 'remote-host-a' }
     }
   ]
   const remoteShowSession = 'c1234567-1234-4123-8123-123456789abc'
@@ -1801,20 +1801,20 @@ test('collectSnapshot follows a bot server selector across all environment-scope
   assert.equal(joined.filter((call) => call === 'bot list --json').length, 1)
   for (const call of calls.slice(1)) {
     assert.equal(call[0], '--environment')
-    assert.equal(call[1], '10.0.0.42')
+    assert.equal(call[1], 'remote-host-a')
   }
   const scoped = joined.slice(1)
-  assert.ok(scoped.includes('--environment 10.0.0.42 bot list --json'))
-  assert.ok(scoped.includes('--environment 10.0.0.42 project list --json'))
-  assert.ok(scoped.includes('--environment 10.0.0.42 agent list --json'))
-  assert.ok(scoped.includes('--environment 10.0.0.42 worktree ps --json'))
-  assert.ok(scoped.includes('--environment 10.0.0.42 orchestration worker-list --full --json'))
+  assert.ok(scoped.includes('--environment remote-host-a bot list --json'))
+  assert.ok(scoped.includes('--environment remote-host-a project list --json'))
+  assert.ok(scoped.includes('--environment remote-host-a agent list --json'))
+  assert.ok(scoped.includes('--environment remote-host-a worktree ps --json'))
+  assert.ok(scoped.includes('--environment remote-host-a orchestration worker-list --full --json'))
   assert.ok(
-    scoped.includes('--environment 10.0.0.42 orchestration worker-show --dispatch ctx-remote-show --full --json')
+    scoped.includes('--environment remote-host-a orchestration worker-show --dispatch ctx-remote-show --full --json')
   )
   for (const bot of botsFixture) {
     assert.ok(
-      scoped.includes(`--environment 10.0.0.42 bot chats --bot ${bot.name} --all --json`),
+      scoped.includes(`--environment remote-host-a bot chats --bot ${bot.name} --all --json`),
       `chats for ${bot.name} should use environment`
     )
   }
@@ -3410,7 +3410,7 @@ test('worker failure log keeps error category and sanitized message without stac
       const error = new Error('CLI 调用失败')
       error.name = 'CollectError'
       error.stack =
-        'CollectError: CLI 调用失败\n    at secret (/home/xun/secret/path/worker.mjs:1:1)'
+        'CollectError: CLI 调用失败\n    at secret (/workspace/secret/path/worker.mjs:1:1)'
       throw error
     }
   })
@@ -3422,7 +3422,7 @@ test('worker failure log keeps error category and sanitized message without stac
   assert.match(logs[0], /CLI 调用失败/)
   assert.equal(logs[0].includes('\n'), false, 'log should be single-line')
   assert.equal(logs[0].includes('worker.mjs:1:1'), false, 'log must not include stack frames')
-  assert.equal(logs[0].includes('/home/xun/secret'), false, 'log must not include stack paths')
+  assert.equal(logs[0].includes('/workspace/secret'), false, 'log must not include stack paths')
 })
 
 test('collectSnapshot attaches internal rejection handling immediately while a slow source is pending', async () => {

@@ -2,7 +2,7 @@
 
 > **事项 42** 追加了[全局状态栏入口、右侧栏与独立常驻展示需求](requirements-display.md)。展示方式和新增验收场景见该文，原有统计口径与 A1–A6、B1–B7 继续适用。下文保留原确认时的环境记录，后续实测见 [README](../README.md)。
 
-**状态：主人已确认需求，待实现复核与本机验收。** 依据主人、总经理的原始诉求与 [主 Issue #1](https://github.com/xunserver/orca-bot-office/issues/1)。项目使用独立目录 `/home/xun/Project/orca-bot-office`。提交 `193ab2d` 仅供了解现状，既有功能和预览图均未据此获得验收。
+**状态：主人已确认需求，待实现复核与本机验收。** 依据主人、总经理的原始诉求与 [主 Issue #1](https://github.com/xunserver/orca-bot-office/issues/1)。项目使用独立目录 `<repo>`。提交 `193ab2d` 仅供了解现状，既有功能和预览图均未据此获得验收。
 
 ## 已确认的验收口径
 
@@ -65,7 +65,7 @@
 以下为后续验收步骤。使用与候选提交匹配的插件目录、配有完整测试资源的 Orca CLI，以及已启用插件功能的桌面 Orca。先运行官方命令，再用同一宿主的数据核对画面。数据查询命令用于对照，不限定插件的采集方式。
 
 ```sh
-cd /home/xun/Project/orca-bot-office
+cd <repo>
 git rev-parse HEAD
 orca plugin validate . --json
 orca plugin check . --json
