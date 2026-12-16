@@ -137,9 +137,9 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 日期：2026-12-16。当前候选为 `main` `fab5558`（合并 `fix/perf-r2`，基于 `36bbe77` 的 P4-R1；P4-R2 提交 `af20edd`（失败测试）、`4bd13ea`（F4 残留）、`12ef4cb`（bfcache 恢复）、`c0dfb37`（文档/夹具脱敏）、`f3bddee`（报告与数据），本次仅更新交付文档）。完整说明见 [docs/perf/p4-fix-report.md](docs/perf/p4-fix-report.md)（第 0–5 节为 P4-R1 历史记录，第 6 节为 P4-R2 最终记录）。
 
 - 本地等价测试 `135/135` 通过（`office-data.test.ts` 69 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 37），0 失败/0 跳过；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs` 退出 1（环境资源阻塞，非断言失败）。
-- 同机成对 21 轮 auto sanity（P4-R2，基线 `564937a`：首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI、峰值并发 4）：M1 P50/P95 `1956.00/2055.14 → 1870.40/2065.84 ms`（比值 `0.956/1.005`），M2 P50/P95 `1983.10/2090.50 → 1902.30/2095.20 ms`（比值 `0.959/1.002`），无退化迹象；数据与对比见 `docs/perf/p4r2-base-564937a-*`、`docs/perf/p4r2-fix-*`、`docs/perf/p4r2-compare.txt`。P4-R1 同机成对基准（`0.583/0.939`、`0.588/0.940`）为历史记录。**5 倍目标仍未达**，仍依赖宿主批量只读接口（Issue #11）。
+- 同机成对 21 轮 auto sanity（P4-R2，基线 `564937a`：首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI、峰值并发 4）：M1 P50/P95 `1956.00/2055.14 → 1870.40/2065.84 ms`（比值 `0.956/1.005`），M2 P50/P95 `1983.10/2090.50 → 1902.30/2095.20 ms`（比值 `0.959/1.002`），无退化迹象；过程数据 Node CPU ms/轮 P50/P95 `49.67/65.44 → 68.03/97.25`、RSS MiB P95 `182.10 → 212.27`、请求开始间隔 P50 `5962.60 → 5872.10 ms`；数据与对比见 `docs/perf/p4r2-base-564937a-*`、`docs/perf/p4r2-fix-*`、`docs/perf/p4r2-compare.txt`。P4-R1 同机成对基准（`0.583/0.939`、`0.588/0.940`）与 P3 集成数据（`0.798/0.822`、`0.803/0.821`）为历史记录。**5 倍目标仍未达**，仍依赖宿主批量只读接口（Issue #11）。
 - 修复覆盖：P4-R1 的 F1–F7、T-03 与低风险基准脚本拦截；P4-R2 的 F4 内部 Promise 创建即挂接拒绝兜底、bfcache/可见性恢复轮询重启、历史文档与测试夹具脱敏及全仓扫描无残留。
-- **待验项（不记为通过）**：当前候选的 Windows 配对桌面真实刷新/录屏/状态栏物理点击与四张实机图需重测（上文 `a7a24ec` 为历史证据）；真实高 DPR/GPU 合成、10 分钟稳态进程树 CPU/分钟与峰值内存仍需实测（P4-R2 sanity 中 Node CPU/RSS 波动较大，折算分钟 CPU 偏高，资源门禁风险未闭合）；官方 `orca plugin test` 需完整资源宿主复测；F2 面板取消信号在桌面宿主的真实透传需实机复验。
+- **待验项（不记为通过）**：当前候选的 Windows 配对桌面真实刷新/录屏/状态栏物理点击与四张实机图需重测（上文 `1e89243` 的四张实图与 `a7a24ec` 的状态栏入口/实机记录均属旧候选历史证据，不当作当前候选证据）；真实高 DPR/GPU 合成、10 分钟稳态进程树 CPU/分钟与峰值内存仍需实测（P4-R2 sanity 中 Node CPU/RSS 波动较大，折算分钟 CPU 偏高，资源门禁风险未闭合）；官方 `orca plugin test` 需完整资源宿主复测；F2 面板取消信号在桌面宿主的真实透传需实机复验。
 
 ## 目录结构
 
