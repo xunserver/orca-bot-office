@@ -4,6 +4,44 @@ export const DEFAULT_TIMEOUT_MS = 8000
 export const KNOWN_PLUGIN_KEYS = ['local.bot-office', 'xunserver.bot-office']
 const PANEL_ID = 'office'
 const PLUGIN_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const UI_STRIPPED_ENV_KEYS = new Set([
+  'ORCA_ENVIRONMENT',
+  'ORCA_PAIRING_CODE',
+  'ORCA_REMOTE_PAIRING'
+])
+const ALLOWED_LOG_CODES = new Set([
+  'timeout',
+  'cli_timeout',
+  'no_workspace',
+  'no_desktop',
+  'approval_required',
+  'approval_stale',
+  'plugin_not_approved',
+  'plugin_pending',
+  'plugin_disabled',
+  'plugin_blocked',
+  'plugin_invalid',
+  'plugin_not_enabled',
+  'plugin_system_disabled',
+  'plugin_service_unavailable',
+  'plugin_not_found',
+  'plugin_not_loaded',
+  'unknown_plugin',
+  'panel_not_found',
+  'unknown_panel',
+  'unknown_method',
+  'plugin_request_failed',
+  'permission_denied',
+  'invalid_argument',
+  'runtime_error',
+  'not_found',
+  'enoent',
+  'eacces',
+  'etimedout',
+  'cli_missing',
+  'bad_json',
+  'cli_failed'
+])
 
 const MESSAGES = {
   ok: '已在右侧栏打开 Bot 办公室',
@@ -12,6 +50,17 @@ const MESSAGES = {
   noPlugin: '未能自动打开 Bot 办公室：未找到已安装或已启用的 Bot 办公室插件。请点击右侧栏机器人图标手动打开。',
   fallbackPrefix: '未能自动打开 Bot 办公室：',
   fallbackSuffix: '。请点击右侧栏机器人图标手动打开。'
+}
+
+export function sanitizeUiCliEnv(env = process.env) {
+  const clean = {}
+  if (!env || typeof env !== 'object') return clean
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    if (UI_STRIPPED_ENV_KEYS.has(String(key).toUpperCase())) continue
+    clean[key] = value
+  }
+  return clean
 }
 
 function safeLog(log, line) {
@@ -30,13 +79,11 @@ function sanitizeCode(value, fallback = 'cli_failed') {
 }
 
 function extractErrorCode(error) {
-  if (error && typeof error === 'object' && error.code) {
+  if (error && typeof error === 'object' && error.code !== undefined && error.code !== null) {
     const code = sanitizeCode(error.code, '')
-    if (code) return code
+    if (code && ALLOWED_LOG_CODES.has(code)) return code
   }
-  const message = String(error?.message ?? error ?? '')
-  const match = message.match(/^([A-Za-z][A-Za-z0-9_]{2,40})(?::|\s|$)/)
-  return match ? sanitizeCode(match[1], '') : ''
+  return 'cli_failed'
 }
 
 function errorText(error) {
@@ -50,20 +97,48 @@ export function classifyOpenOfficeError(error) {
   if (code === 'timeout' || /timed?\s*out|ETIMEDOUT|超时/i.test(text)) {
     return { code: 'cli_timeout', retryCandidate: false, kind: 'generic', reason: '调用本机 Orca CLI 超时' }
   }
-  if (/no_workspace|no workspace|没有已打开的工作区|无工作区/.test(text) || code === 'no_workspace') {
+  if (code === 'no_workspace' || /no_workspace|no workspace|没有已打开的工作区|无工作区/i.test(text)) {
     return { code: 'no_workspace', retryCandidate: false, kind: 'no_workspace' }
   }
   if (
-    /no_desktop|no desktop|headless|desktop app only|desktop only|no window|only .*desktop|只有.*桌面|桌面窗口/i.test(text) ||
-    code === 'no_desktop'
+    code === 'no_desktop' ||
+    /no_desktop|no desktop|headless|desktop app only|desktop only|no window|only .*desktop|只有.*桌面|桌面窗口/i.test(text)
   ) {
     return { code: 'no_desktop', retryCandidate: false, kind: 'no_desktop' }
   }
   if (
-    /approval_required|approval_stale|plugin_not_approved|not_approved|not approved|pending approval|pending|disabled|未批准|待批准|审批|停用/i.test(
+    code === 'plugin_system_disabled' ||
+    /plugin_system_disabled|plugins?\s+(?:are\s+)?(?:turned\s+off|off|disabled)|plugin system (?:is )?disabled|turn on plugins|插件系统(?:已)?关闭|插件系统未启用|启用插件/i.test(
+      text
+    )
+  ) {
+    return {
+      code: 'plugin_system_disabled',
+      retryCandidate: false,
+      kind: 'generic',
+      reason: 'Orca 插件系统已关闭，请在设置中启用插件后重试'
+    }
+  }
+  if (
+    code === 'plugin_service_unavailable' ||
+    /plugin service is not available|plugin service unavailable|plugin service.*not running|插件服务不可用|插件服务未启动/i.test(
+      text
+    )
+  ) {
+    return {
+      code: 'plugin_service_unavailable',
+      retryCandidate: false,
+      kind: 'generic',
+      reason: '本机 Orca 插件服务不可用，请确认 Orca 桌面应用已启动后重试'
+    }
+  }
+  if (
+    /approval_required|approval_stale|plugin_not_approved|plugin_blocked|plugin_invalid|not_approved|not approved|pending approval|pending|disabled|blocked|未批准|待批准|审批|停用/i.test(
       text
     ) ||
-    /approval_required|plugin_not_approved|plugin_pending|plugin_disabled/.test(code)
+    /approval_required|approval_stale|plugin_not_approved|plugin_pending|plugin_disabled|plugin_blocked|plugin_invalid|plugin_not_enabled/.test(
+      code
+    )
   ) {
     return {
       code: /approval/.test(code) ? code : 'plugin_not_approved',
@@ -84,7 +159,7 @@ export function classifyOpenOfficeError(error) {
     return { code: 'bad_json', retryCandidate: false, kind: 'generic', reason: '本机 CLI 返回了无法解析的结果' }
   }
   if (
-    /plugin_not_found|unknown_plugin|plugin_not_loaded|not_loaded|plugin_missing|panel_not_found|unknown panel|no such panel|no plugin|not installed|未找到.*插件|插件未加载|没有该面板|unknown_method/i.test(
+    /plugin_not_found|unknown_plugin|plugin_not_loaded|not_loaded|plugin_missing|panel_not_found|unknown panel|no such panel|has no panel|no panel\b|no plugin|not installed|未找到.*插件|插件未加载|没有该面板|面板不存在|unknown_method/i.test(
       text
     ) ||
     /plugin_not_found|plugin_not_loaded|unknown_plugin|panel_not_found/.test(code)
@@ -107,6 +182,12 @@ function messageForFailure(info) {
 
 function runWithTimeout(exec, args, timeoutMs) {
   return new Promise((resolve, reject) => {
+    if (!(timeoutMs > 0)) {
+      const error = new Error('orca CLI 调用超时')
+      error.code = 'timeout'
+      reject(error)
+      return
+    }
     let settled = false
     const timer = setTimeout(() => {
       if (settled) return
@@ -152,38 +233,56 @@ function entryHasOfficePanel(entry) {
   )
 }
 
+function entryIsHealthy(entry) {
+  if (entry?.needsReconsent === true) return false
+  const status = typeof entry?.status === 'string' ? entry.status.trim().toLowerCase() : ''
+  return !status || status === 'running' || status === 'idle'
+}
+
 export function buildPluginKeyCandidates(pluginListResult) {
   const entries = Array.isArray(pluginListResult?.plugins)
     ? pluginListResult.plugins
     : Array.isArray(pluginListResult)
       ? pluginListResult
       : []
-  const discovered = []
+  const discovered = new Map()
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') continue
     const key = String(entry.pluginKey ?? '').trim()
     if (!isValidPluginKey(key)) continue
     if (!entryHasOfficePanel(entry)) continue
-    if (!discovered.includes(key)) discovered.push(key)
+    const healthy = entryIsHealthy(entry)
+    if (!discovered.has(key)) {
+      discovered.set(key, { key, healthy })
+    } else if (healthy) {
+      discovered.get(key).healthy = true
+    }
   }
-  if (discovered.length === 0) return [...KNOWN_PLUGIN_KEYS]
+  const allKeys = [...discovered.values()].map((item) => item.key)
+  if (allKeys.length === 0) return [...KNOWN_PLUGIN_KEYS]
+  const healthyKeys = [...discovered.values()].filter((item) => item.healthy).map((item) => item.key)
+  const preferred = healthyKeys.length > 0 ? healthyKeys : allKeys
   const prioritized = []
   for (const known of KNOWN_PLUGIN_KEYS) {
-    if (discovered.includes(known) && !prioritized.includes(known)) prioritized.push(known)
+    if (preferred.includes(known) && !prioritized.includes(known)) prioritized.push(known)
   }
-  for (const key of discovered) {
+  for (const key of preferred) {
     if (!prioritized.includes(key)) prioritized.push(key)
   }
   return prioritized
 }
 
 export async function openOfficePanel(options = {}) {
-  const env = options.env && typeof options.env === 'object' ? options.env : process.env
+  const env = sanitizeUiCliEnv(
+    options.env && typeof options.env === 'object' ? options.env : process.env
+  )
   const platform = options.platform || process.platform
   const timeoutMs =
     Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
       ? Number(options.timeoutMs)
       : DEFAULT_TIMEOUT_MS
+  const deadlineAt = Date.now() + timeoutMs
+  const remainingTimeout = () => deadlineAt - Date.now()
   const log = options.log
   const resolveCli = typeof options.resolveCli === 'function' ? options.resolveCli : resolveOrcaCli
 
@@ -208,11 +307,18 @@ export async function openOfficePanel(options = {}) {
       })
   }
 
-  const call = (args) => runWithTimeout(exec, args, timeoutMs)
+  const call = (args) => runWithTimeout(exec, args, remainingTimeout())
 
   let listResult = null
   try {
-    listResult = await call(['plugin', 'list', '--json'])
+    const result = await call(['plugin', 'list', '--json'])
+    if (result && typeof result === 'object' && result.ok === false) {
+      const info = classifyOpenOfficeError(result.error || result)
+      safeLog(log, `open-office list failed: ${info.code}`)
+      listResult = null
+    } else {
+      listResult = result
+    }
   } catch (error) {
     const info = classifyOpenOfficeError(error)
     safeLog(log, `open-office list failed: ${info.code}`)

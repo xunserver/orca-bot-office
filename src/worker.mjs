@@ -32,7 +32,7 @@ export function createOfficeSnapshotHandler({ collect = collectSnapshot, now = (
   }
 }
 
-export default function activate(orca) {
+export default function activate(orca, options = {}) {
   const log = typeof orca?.log === 'function' ? (message) => orca.log(message) : undefined
   const handler = createOfficeSnapshotHandler({ log })
   orca.panels.handle('office.snapshot', handler)
@@ -51,7 +51,7 @@ export default function activate(orca) {
     return
   }
   try {
-    orca.commands.register('openOffice', createOpenOfficeCommand({ orca }))
+    orca.commands.register('openOffice', createOpenOfficeCommand({ ...options, orca }))
   } catch {
     reportLog('openOffice command registration failed')
   }

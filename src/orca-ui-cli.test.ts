@@ -1,11 +1,15 @@
 // @ts-nocheck -- the runtime modules are plain ESM; these tests run through `orca plugin test`.
+import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import {
+  DEFAULT_TIMEOUT_MS,
   buildPluginKeyCandidates,
   classifyOpenOfficeError,
   createOpenOfficeCommand,
-  openOfficePanel
+  openOfficePanel,
+  sanitizeUiCliEnv
 } from './orca-ui-cli.mjs'
 import activate from './worker.mjs'
 
@@ -466,4 +470,620 @@ test('error classification distinguishes retryable unknown plugin from terminal 
   assert.equal(classifyOpenOfficeError(cliError('no_desktop', 'desktop only')).kind, 'no_desktop')
   assert.equal(classifyOpenOfficeError(cliError('timeout', 'orca CLI 调用超时')).code, 'cli_timeout')
   assert.equal(classifyOpenOfficeError(cliError('approval_required', 'pending')).code, 'approval_required')
+})
+
+test('plugin key candidates use real top-level panels/status and exclude unhealthy or panel-less entries', () => {
+  const realShapeList = {
+    plugins: [
+      {
+        pluginKey: 'local.bot-office',
+        status: 'pending',
+        needsReconsent: false,
+        panels: [{ id: 'office', title: 'Bot 办公室' }]
+      },
+      {
+        pluginKey: 'xunserver.bot-office',
+        status: 'running',
+        needsReconsent: false,
+        panels: [{ id: 'office', title: 'Bot 办公室' }]
+      },
+      {
+        pluginKey: 'reconsent.bot-office',
+        status: 'idle',
+        needsReconsent: true,
+        panels: [{ id: 'office' }]
+      },
+      {
+        pluginKey: 'stats.bot-office',
+        status: 'idle',
+        needsReconsent: false,
+        panels: [{ id: 'stats' }]
+      },
+      {
+        pluginKey: 'empty.bot-office',
+        status: 'idle',
+        needsReconsent: false,
+        panels: []
+      }
+    ]
+  }
+  assert.deepEqual(buildPluginKeyCandidates(realShapeList), ['xunserver.bot-office'])
+  assert.deepEqual(
+    buildPluginKeyCandidates({
+      plugins: [
+        { pluginKey: 'xunserver.bot-office', status: 'idle', panels: [{ id: 'office' }] },
+        { pluginKey: 'local.bot-office', status: 'running', needsReconsent: false, panels: [{ id: 'office' }] },
+        { pluginKey: 'other.bot-office', status: 'idle', needsReconsent: false, panels: [{ id: 'office' }] }
+      ]
+    }),
+    ['local.bot-office', 'xunserver.bot-office', 'other.bot-office']
+  )
+  assert.deepEqual(
+    buildPluginKeyCandidates({
+      plugins: [
+        { pluginKey: 'local.bot-office', status: 'pending', needsReconsent: true, panels: [{ id: 'office' }] },
+        { pluginKey: 'xunserver.bot-office', status: 'disabled', panels: [{ id: 'office' }] }
+      ]
+    }),
+    ['local.bot-office', 'xunserver.bot-office']
+  )
+  assert.deepEqual(
+    buildPluginKeyCandidates({ plugins: [{ pluginKey: 'acme.bot-office' }] }),
+    ['acme.bot-office']
+  )
+})
+
+test('unhealthy pending dev candidate does not block a healthy installed candidate', async () => {
+  const { calls, run } = makeRun({
+    'plugin list': () => ({
+      plugins: [
+        {
+          pluginKey: 'local.bot-office',
+          status: 'pending',
+          needsReconsent: false,
+          panels: [{ id: 'office' }]
+        },
+        {
+          pluginKey: 'xunserver.bot-office',
+          status: 'idle',
+          needsReconsent: false,
+          panels: [{ id: 'office' }]
+        }
+      ]
+    }),
+    'plugin open': () => ({ kind: 'panel', panelId: 'office' })
+  })
+  const result = await openOfficePanel({ run, timeoutMs: 200 })
+  assert.equal(result, '已在右侧栏打开 Bot 办公室')
+  assert.deepEqual(
+    openCalls(calls).map((call) => call.args[2]),
+    ['xunserver.bot-office']
+  )
+
+  const onlyUnhealthy = makeRun({
+    'plugin list': () => ({
+      plugins: [
+        {
+          pluginKey: 'local.bot-office',
+          status: 'pending',
+          needsReconsent: true,
+          panels: [{ id: 'office' }]
+        }
+      ]
+    }),
+    'plugin open': () => {
+      throw cliError('approval_required', 'approval_required: plugin pending approval')
+    }
+  })
+  const guidance = await openOfficePanel({ run: onlyUnhealthy.run, timeoutMs: 200 })
+  assert.match(guidance, /插件尚未批准或已停用/)
+  assert.deepEqual(
+    openCalls(onlyUnhealthy.calls).map((call) => call.args[2]),
+    ['local.bot-office']
+  )
+})
+
+test('openOfficePanel shares one overall timeout budget across list and candidates', async () => {
+  assert.ok(DEFAULT_TIMEOUT_MS <= 8000)
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const calls = []
+  const started = Date.now()
+  const run = async (args, options = {}) => {
+    calls.push({ args: [...args], timeoutMs: options.timeoutMs })
+    if (args.includes('list')) {
+      await delay(100)
+      return {
+        plugins: [
+          { pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] },
+          { pluginKey: 'xunserver.bot-office', status: 'idle', panels: [{ id: 'office' }] }
+        ]
+      }
+    }
+    if (args[2] === 'local.bot-office') {
+      await delay(50)
+      throw cliError('plugin_not_found', 'plugin not found')
+    }
+    await delay(300)
+    return { kind: 'panel' }
+  }
+  const result = await openOfficePanel({ run, timeoutMs: 200 })
+  const elapsed = Date.now() - started
+  assert.match(result, /未能自动打开 Bot 办公室：.*超时/)
+  assert.ok(elapsed < 340, `overall budget took ${elapsed}ms`)
+  assert.ok(calls.length >= 1 && calls.length <= 3)
+  assert.deepEqual(
+    calls.map((call) => call.args.slice(0, 2)),
+    [
+      ['plugin', 'list'],
+      ['plugin', 'open'],
+      ['plugin', 'open']
+    ].slice(0, calls.length)
+  )
+  for (const call of calls) assert.ok(call.timeoutMs <= 200, `call timeout ${call.timeoutMs} exceeded budget`)
+  if (calls.length >= 3) assert.ok(calls[2].timeoutMs <= 80, `remaining budget not shared: ${calls[2].timeoutMs}`)
+})
+
+test('no workspace is case-insensitive and has no panel errors retry subsequent candidates', async () => {
+  const noWorkspace = makeRun({
+    'plugin list': () => ({ plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }),
+    'plugin open': () => {
+      throw new Error('invalid_argument: No workspace is open in this window')
+    }
+  })
+  assert.equal(
+    await openOfficePanel({ run: noWorkspace.run, timeoutMs: 200 }),
+    '当前没有已打开的工作区；请先打开一个工作区，再点击底部「办公室」'
+  )
+
+  for (const message of [
+    'invalid_argument: local.bot-office has no panel office; its panels: stats',
+    'plugin_request_failed: plugin has no panel with id office',
+    'invalid_argument: No panel office at /secret/path'
+  ]) {
+    const { calls, run } = makeRun({
+      'plugin list': () => ({
+        plugins: [
+          { pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] },
+          { pluginKey: 'xunserver.bot-office', status: 'idle', panels: [{ id: 'office' }] }
+        ]
+      }),
+      'plugin open': (args) => {
+        if (args[2] === 'local.bot-office') throw new Error(message)
+        return { kind: 'panel' }
+      }
+    })
+    const result = await openOfficePanel({ run, timeoutMs: 200 })
+    assert.equal(result, '已在右侧栏打开 Bot 办公室')
+    assert.deepEqual(
+      openCalls(calls).map((call) => call.args[2]),
+      ['local.bot-office', 'xunserver.bot-office']
+    )
+  }
+
+  const allMissing = makeRun({
+    'plugin list': () => ({ plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }),
+    'plugin open': () => {
+      throw new Error('invalid_argument: No panel office at /secret/path')
+    }
+  })
+  assert.equal(
+    await openOfficePanel({ run: allMissing.run, timeoutMs: 200 }),
+    '未能自动打开 Bot 办公室：未找到已安装或已启用的 Bot 办公室插件。请点击右侧栏机器人图标手动打开。'
+  )
+  assert.equal(allMissing.calls.some((call) => JSON.stringify(call).includes('/secret/path')), false)
+})
+
+test('real host error codes map to readable guidance and classify retry/terminal behavior', async () => {
+  const cases = [
+    {
+      error: cliError('plugin_system_disabled', 'Plugins are turned off on this Orca host.'),
+      result: /Orca 插件系统已关闭，请在设置中启用插件后重试/,
+      log: 'plugin_system_disabled'
+    },
+    {
+      error: new Error('plugin_system_disabled: Plugins are off'),
+      result: /Orca 插件系统已关闭，请在设置中启用插件后重试/,
+      log: 'plugin_system_disabled'
+    },
+    {
+      error: cliError('plugin_blocked', 'blocked by kill list'),
+      result: /插件尚未批准或已停用/,
+      log: 'plugin_not_approved'
+    },
+    {
+      error: new Error('plugin_blocked: blocked by kill list'),
+      result: /插件尚未批准或已停用/,
+      log: 'plugin_not_approved'
+    },
+    {
+      error: new Error('plugin_invalid: invalid plugin manifest'),
+      result: /插件尚未批准或已停用/,
+      log: 'plugin_not_approved'
+    },
+    {
+      error: new Error('runtime_error: Plugin service is not available on this runtime'),
+      result: /本机 Orca 插件服务不可用/,
+      log: 'plugin_service_unavailable'
+    },
+    {
+      error: cliError('runtime_error', 'Showing plugin panels is only available in the Orca desktop app'),
+      result: /只有 Orca 桌面窗口可以打开右侧栏面板/,
+      log: 'no_desktop'
+    },
+    {
+      error: new Error('approval_required: plugin pending approval'),
+      result: /插件尚未批准或已停用/,
+      log: 'plugin_not_approved'
+    }
+  ]
+  for (const item of cases) {
+    const logs = []
+    const { run } = makeRun({
+      'plugin list': () => ({ plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }),
+      'plugin open': () => {
+        throw item.error
+      }
+    })
+    const result = await openOfficePanel({ run, timeoutMs: 200, log: (line) => logs.push(line) })
+    assert.match(result, item.result)
+    assert.ok(logs.includes(`open-office failed: ${item.log}`), `logs: ${logs.join(' | ')}`)
+  }
+
+  assert.equal(
+    classifyOpenOfficeError(new Error('invalid_argument: No workspace is open in this window')).kind,
+    'no_workspace'
+  )
+  assert.equal(
+    classifyOpenOfficeError(new Error('invalid_argument: local has no panel office')).retryCandidate,
+    true
+  )
+  assert.equal(
+    classifyOpenOfficeError(new Error('runtime_error: Plugin service is not available on this runtime')).code,
+    'plugin_service_unavailable'
+  )
+  assert.equal(classifyOpenOfficeError(cliError('plugin_system_disabled', 'Plugins are off')).code, 'plugin_system_disabled')
+  assert.equal(classifyOpenOfficeError(cliError('plugin_blocked', 'blocked')).retryCandidate, false)
+})
+
+test('run returning {ok:false,error} for list and open is classified and retried', async () => {
+  const logs = []
+  const { calls, run } = makeRun({
+    'plugin list': () => ({
+      ok: false,
+      error: { code: 'plugin_service_unavailable', message: 'Plugin service is not available on this runtime' }
+    }),
+    'plugin open': (args) => {
+      if (args[2] === 'local.bot-office') {
+        return { ok: false, error: { code: 'plugin_not_found', message: 'local.bot-office not found' } }
+      }
+      return { kind: 'panel', panelId: 'office' }
+    }
+  })
+  const result = await openOfficePanel({ run, timeoutMs: 200, log: (line) => logs.push(line) })
+  assert.equal(result, '已在右侧栏打开 Bot 办公室')
+  assert.deepEqual(
+    openCalls(calls).map((call) => call.args[2]),
+    ['local.bot-office', 'xunserver.bot-office']
+  )
+  assert.ok(logs.includes('open-office list failed: plugin_service_unavailable'))
+  assert.ok(logs.includes('open-office failed: plugin_not_found'))
+  assert.ok(logs.includes('open-office ok'))
+})
+
+test('log codes come only from structured allowlisted codes and never leak sensitive prefixes', async () => {
+  const markers = ['xunserver_secret123', 'token_abc_secret']
+  for (const marker of markers) {
+    const logs = []
+    const openLogs = createOpenOfficeCommand({
+      run: async (args) => {
+        if (args.includes('list')) {
+          return { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+        }
+        throw new Error(`${marker} failed to load`)
+      },
+      timeoutMs: 200,
+      log: (line) => logs.push(line)
+    })
+    const openResult = await openLogs()
+    assert.equal(openResult.includes(marker), false)
+    assert.ok(logs.includes('open-office failed: cli_failed'))
+    for (const line of logs) assert.equal(line.includes(marker), false)
+
+    const structuredLogs = []
+    const structured = createOpenOfficeCommand({
+      run: async (args) => {
+        if (args.includes('list')) {
+          return { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+        }
+        throw cliError(marker, `${marker} failed to load`)
+      },
+      timeoutMs: 200,
+      log: (line) => structuredLogs.push(line)
+    })
+    const structuredResult = await structured()
+    assert.equal(structuredResult.includes(marker), false)
+    assert.ok(structuredLogs.includes('open-office failed: cli_failed'))
+    for (const line of structuredLogs) assert.equal(line.includes(marker), false)
+
+    const listLogs = []
+    const listResult = await openOfficePanel({
+      run: async (args) => {
+        if (args.includes('list')) throw new Error(`${marker} list failed`)
+        return { kind: 'panel' }
+      },
+      timeoutMs: 200,
+      log: (line) => listLogs.push(line)
+    })
+    assert.equal(listResult, '已在右侧栏打开 Bot 办公室')
+    assert.ok(listLogs.includes('open-office list failed: cli_failed'))
+    for (const line of listLogs) assert.equal(line.includes(marker), false)
+  }
+
+  const allowedLogs = []
+  const allowed = createOpenOfficeCommand({
+    run: async (args) => {
+      if (args.includes('list')) {
+        return { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+      }
+      throw cliError('plugin_system_disabled', 'Plugins are turned off')
+    },
+    timeoutMs: 200,
+    log: (line) => allowedLogs.push(line)
+  })
+  const allowedResult = await allowed()
+  assert.match(allowedResult, /Orca 插件系统已关闭/)
+  assert.ok(allowedLogs.includes('open-office failed: plugin_system_disabled'))
+})
+
+test('UI CLI calls strip remote-selecting ORCA env vars and keep unrelated variables', async () => {
+  const original = {
+    ORCA_ENVIRONMENT: 'windows',
+    ORCA_PAIRING_CODE: 'pair-code',
+    ORCA_REMOTE_PAIRING: 'remote-pairing',
+    ORCA_KEEP: 'yes',
+    NODE_OPTIONS: '--require evil.js'
+  }
+  const sanitized = sanitizeUiCliEnv(original)
+  assert.deepEqual(sanitized, { ORCA_KEEP: 'yes', NODE_OPTIONS: '--require evil.js' })
+  assert.equal(original.ORCA_ENVIRONMENT, 'windows')
+
+  let resolveEnv = null
+  const captured = []
+  const fakeExec = (command, args, options, callback) => {
+    captured.push({ command, args: [...args], options })
+    if (args.includes('list')) {
+      callback(
+        null,
+        JSON.stringify({
+          ok: true,
+          result: { plugins: [{ pluginKey: 'xunserver.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+        }),
+        ''
+      )
+      return
+    }
+    callback(null, JSON.stringify({ ok: true, result: { kind: 'panel' } }), '')
+  }
+  const result = await openOfficePanel({
+    resolveCli: (env) => {
+      resolveEnv = env
+      return 'orca'
+    },
+    env: original,
+    platform: 'win32',
+    timeoutMs: 300,
+    execFileImpl: fakeExec
+  })
+  assert.equal(result, '已在右侧栏打开 Bot 办公室')
+  const strippedKeys = ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']
+  for (const key of strippedKeys) {
+    assert.equal(Object.keys(resolveEnv).some((name) => name.toUpperCase() === key), false)
+    for (const call of captured) {
+      assert.equal(
+        Object.keys(call.options.env).some((name) => name.toUpperCase() === key),
+        false,
+        `child env leaked ${key}`
+      )
+    }
+  }
+  assert.equal(resolveEnv.ORCA_KEEP, 'yes')
+  assert.equal(captured[0].options.env.ORCA_KEEP, 'yes')
+  assert.equal(captured[0].options.env.NODE_OPTIONS, undefined)
+  assert.equal(original.ORCA_ENVIRONMENT, 'windows')
+})
+
+test('in-flight command guard resets after success and failure', async () => {
+  let listCount = 0
+  let openCount = 0
+  let failOpen = false
+  let gate = null
+  let release = null
+  const command = createOpenOfficeCommand({
+    run: async (args) => {
+      if (args.includes('list')) {
+        listCount += 1
+        if (gate) await gate
+        return { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+      }
+      openCount += 1
+      if (gate) await gate
+      if (failOpen) throw cliError('no_desktop', 'Showing plugin panels is only available in the Orca desktop app')
+      return { kind: 'panel' }
+    },
+    timeoutMs: 500
+  })
+  gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const first = command()
+  const second = command()
+  assert.equal(first, second)
+  release()
+  assert.equal(await first, '已在右侧栏打开 Bot 办公室')
+  assert.equal(await second, '已在右侧栏打开 Bot 办公室')
+  assert.equal(listCount, 1)
+  assert.equal(openCount, 1)
+
+  gate = null
+  assert.equal(await command(), '已在右侧栏打开 Bot 办公室')
+  assert.equal(listCount, 2)
+  assert.equal(openCount, 2)
+
+  failOpen = true
+  gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const third = command()
+  const fourth = command()
+  assert.equal(third, fourth)
+  release()
+  assert.equal(await third, '只有 Orca 桌面窗口可以打开右侧栏面板')
+  assert.equal(await fourth, '只有 Orca 桌面窗口可以打开右侧栏面板')
+  assert.equal(listCount, 3)
+  assert.equal(openCount, 3)
+
+  failOpen = false
+  gate = null
+  assert.equal(await command(), '已在右侧栏打开 Bot 办公室')
+  assert.equal(listCount, 4)
+  assert.equal(openCount, 4)
+})
+
+test('worker registered openOffice command invokes CLI and keeps office.snapshot registration', async () => {
+  const panels = new Map()
+  const commands = new Map()
+  const calls = []
+  const logs = []
+  activate(
+    {
+      panels: {
+        handle(id, handler) {
+          panels.set(id, handler)
+        }
+      },
+      commands: {
+        register(id, handler) {
+          commands.set(id, handler)
+        }
+      },
+      log(line) {
+        logs.push(line)
+      }
+    },
+    {
+      run: async (args) => {
+        calls.push([...args])
+        if (args.includes('list')) {
+          return { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+        }
+        return { kind: 'panel' }
+      },
+      timeoutMs: 200
+    }
+  )
+  assert.equal(typeof panels.get('office.snapshot'), 'function')
+  const handler = commands.get('openOffice')
+  assert.equal(typeof handler, 'function')
+  const result = await handler()
+  assert.equal(result, '已在右侧栏打开 Bot 办公室')
+  assert.deepEqual(calls.map((args) => args.slice(0, 2)), [
+    ['plugin', 'list'],
+    ['plugin', 'open']
+  ])
+  assert.equal(calls[1][2], 'local.bot-office')
+  assert.ok(logs.includes('open-office ok'))
+
+  let snapshotRegistered = false
+  activate({
+    panels: {
+      handle(id) {
+        if (id === 'office.snapshot') snapshotRegistered = true
+      }
+    }
+  })
+  assert.equal(snapshotRegistered, true)
+})
+
+test('openOfficePanel clears per-call timers after list and open settle', async () => {
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const active = new Set()
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    let id = null
+    id = realSetTimeout(
+      () => {
+        active.delete(id)
+        callback(...args)
+      },
+      delay
+    )
+    active.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    active.delete(id)
+    return realClearTimeout(id)
+  }
+  try {
+    const result = await openOfficePanel({
+      run: async (args) =>
+        args.includes('list')
+          ? { plugins: [{ pluginKey: 'local.bot-office', status: 'idle', panels: [{ id: 'office' }] }] }
+          : { kind: 'panel' },
+      timeoutMs: 200
+    })
+    assert.equal(result, '已在右侧栏打开 Bot 办公室')
+    assert.equal(active.size, 0)
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+})
+
+test('manifest declares consistent status bar entry, engine floor, tooltip and no capabilities', () => {
+  const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'orca-plugin.json')
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.equal(manifest.manifestVersion, 2)
+  assert.equal(manifest.execution, 'trusted-worker')
+  assert.equal(manifest.pluginApi, 1)
+  assert.ok(Array.isArray(manifest.capabilities))
+  assert.equal(manifest.capabilities.length, 0)
+  const engineMatch = /^>=\s*(\d+)\.(\d+)\.(\d+)$/.exec(String(manifest.engines?.orca ?? ''))
+  assert.ok(engineMatch, `unexpected engines.orca: ${manifest.engines?.orca}`)
+  const engine = [Number(engineMatch[1]), Number(engineMatch[2]), Number(engineMatch[3])]
+  const floor = [1, 4, 248]
+  const engineAtLeastFloor =
+    engine[0] > floor[0] ||
+    (engine[0] === floor[0] &&
+      (engine[1] > floor[1] || (engine[1] === floor[1] && engine[2] >= floor[2])))
+  assert.equal(engineAtLeastFloor, true, `engines.orca ${manifest.engines?.orca} below 1.4.248`)
+
+  const panels = manifest.contributes?.panels ?? []
+  const officePanel = panels.find((panel) => panel.id === 'office')
+  assert.ok(officePanel)
+  assert.equal(officePanel.entry, 'src/panel.html')
+  const commands = manifest.contributes?.commands ?? []
+  const statusItems = manifest.contributes?.statusBarItems ?? []
+  const openCommand = commands.find((command) => command.id === 'openOffice')
+  assert.ok(openCommand)
+  const officeItem = statusItems.find((item) => item.id === 'office')
+  assert.ok(officeItem)
+  assert.equal(officeItem.command, 'openOffice')
+  assert.equal(officeItem.text, '办公室')
+  assert.equal(officeItem.icon, 'bot')
+  assert.equal(typeof officeItem.tooltip, 'string')
+  assert.ok(officeItem.tooltip.length <= 256)
+  assert.match(officeItem.tooltip, /像素 Bot 办公室/)
+  if (openCommand.action === 'sidebar.right.toggle') {
+    assert.match(officeItem.tooltip, /切换右侧栏/)
+    assert.match(officeItem.tooltip, /展开后.*(机器人图标|手选|选择 Bot 办公室)/)
+  } else {
+    assert.equal(openCommand.action, undefined)
+    assert.match(officeItem.tooltip, /展开右侧栏/)
+    assert.match(officeItem.tooltip, /选中 Bot 办公室/)
+  }
+  assert.ok(statusItems.length <= 8)
+  for (const item of statusItems) {
+    assert.ok(commands.some((command) => command.id === item.command))
+  }
 })
