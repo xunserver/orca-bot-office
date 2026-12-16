@@ -1151,9 +1151,8 @@ export async function collectSnapshot(options = {}) {
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
     queue.dispose()
   }
-  const pendingPromises = []
   const trackPromise = (promise) => {
-    pendingPromises.push(promise)
+    Promise.resolve(promise).catch(() => {})
     return promise
   }
 
@@ -1460,13 +1459,6 @@ export async function collectSnapshot(options = {}) {
       notes
     })
   } finally {
-    for (const pending of pendingPromises) {
-      try {
-        Promise.resolve(pending).catch(() => {})
-      } catch {
-        // Ignore non-promise cleanup failures.
-      }
-    }
     if (!controller.signal.aborted) {
       try {
         controller.abort(createAbortError('采集结束'))
