@@ -7,9 +7,10 @@
   "version": "0.1.0",
   "description": "以像素动画展示 Orca 中总经理、项目经理与 worker 的实时办公室画面。",
   "engines": {
-    "orca": ">=1.4.246"
+    "orca": ">=1.4.248"
   },
   "pluginApi": 1,
+  "capabilities": [],
   "main": "src/worker.mjs",
   "contributes": {
     "panels": [
@@ -18,6 +19,22 @@
         "title": "Bot 办公室",
         "icon": "bot",
         "entry": "src/panel.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "openOffice",
+        "title": "像素 Bot 办公室：打开 Bot 办公室"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "office",
+        "text": "办公室",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "像素 Bot 办公室 · 点击展开右侧栏并选中 Bot 办公室",
+        "command": "openOffice"
       }
     ]
   }

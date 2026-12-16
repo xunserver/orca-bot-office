@@ -1,5 +1,6 @@
 import { buildErrorSnapshot } from './office-data.mjs'
 import { collectSnapshot } from './collector.mjs'
+import { createOpenOfficeCommand } from './orca-ui-cli.mjs'
 
 export function createOfficeSnapshotHandler({ collect = collectSnapshot, now = () => Date.now(), log } = {}) {
   const inFlight = new Map()
@@ -32,8 +33,26 @@ export function createOfficeSnapshotHandler({ collect = collectSnapshot, now = (
 }
 
 export default function activate(orca) {
-  const handler = createOfficeSnapshotHandler({
-    log: typeof orca.log === 'function' ? (message) => orca.log(message) : undefined
-  })
+  const log = typeof orca?.log === 'function' ? (message) => orca.log(message) : undefined
+  const handler = createOfficeSnapshotHandler({ log })
   orca.panels.handle('office.snapshot', handler)
+
+  const reportLog = (message) => {
+    if (!log) return
+    try {
+      log(message)
+    } catch {
+      // Logging must never prevent worker activation.
+    }
+  }
+
+  if (!orca || !orca.commands || typeof orca.commands.register !== 'function') {
+    reportLog('openOffice command skipped: host has no commands API')
+    return
+  }
+  try {
+    orca.commands.register('openOffice', createOpenOfficeCommand({ orca }))
+  } catch {
+    reportLog('openOffice command registration failed')
+  }
 }
