@@ -477,7 +477,52 @@ function collectDescendantsPostOrder(pid, seen = new Set(), ordered = []) {
   return ordered
 }
 
-function killChildTree(child) {
+let reapTokenSeq = 0
+
+function listMarkedProcessIds(token) {
+  if (!token || process.platform !== 'linux') return []
+  const found = []
+  let entries
+  try {
+    entries = fs.readdirSync('/proc')
+  } catch {
+    return found
+  }
+  const marker = `ORCA_BOT_OFFICE_REAP_TOKEN=${token}`
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue
+    const pid = Number(entry)
+    if (pid === process.pid || pid <= 0) continue
+    let environ
+    try {
+      environ = fs.readFileSync(`/proc/${entry}/environ`, 'utf8')
+    } catch {
+      continue
+    }
+    if (environ.split('\0').includes(marker)) found.push(pid)
+  }
+  return found
+}
+
+function scheduleReapSweep(token, delayMs) {
+  if (!token || process.platform !== 'linux') return
+  try {
+    const timer = setTimeout(() => {
+      for (const pid of listMarkedProcessIds(token)) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          // Process may have exited already.
+        }
+      }
+    }, delayMs)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+  } catch {
+    // Ignore timer scheduling failures during cleanup.
+  }
+}
+
+function killChildTree(child, reapToken) {
   if (!child || typeof child !== 'object') return
   const pid = Number(child.pid)
   if (!Number.isInteger(pid) || pid <= 0) return
@@ -492,19 +537,26 @@ function killChildTree(child) {
       // The child may already have exited.
     }
   } else {
-    try {
-      process.kill(-pid, 'SIGKILL')
-    } catch {
-      // The child is not a process-group leader (or the group is already gone).
-    }
-    const descendants = collectDescendantsPostOrder(pid)
-    for (let index = 0; index < descendants.length; index += 1) {
+    const killPid = (targetPid) => {
       try {
-        process.kill(descendants[index], 'SIGKILL')
+        process.kill(targetPid, 'SIGKILL')
       } catch {
-        // Descendant may already have exited.
+        // Already exited or not permitted.
       }
     }
+    for (let pass = 0; pass < 3; pass += 1) {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        // The child is not a process-group leader (or the group is already gone).
+      }
+      const descendants = collectDescendantsPostOrder(pid)
+      for (let index = 0; index < descendants.length; index += 1) killPid(descendants[index])
+      const marked = listMarkedProcessIds(reapToken)
+      for (const markedPid of marked) killPid(markedPid)
+    }
+    scheduleReapSweep(reapToken, 15)
+    scheduleReapSweep(reapToken, 80)
   }
   try {
     if (typeof child.kill === 'function' && !child.killed) child.kill('SIGKILL')
@@ -657,8 +709,16 @@ function createCollectionQueue({ limit = COLLECT_CONCURRENCY, deadlineAt, signal
     isStopped() {
       return stopped
     },
-    dispose() {
+    dispose(reasonError) {
+      if (disposed) return
       disposed = true
+      stopped = true
+      const reason = reasonError || stopError || abortReasonToError(signal?.reason, '采集已结束')
+      if (!stopError) stopError = reason
+      while (queued.length > 0) {
+        const entry = queued.shift()
+        entry.resolve(skippedResult(reason))
+      }
       if (signal) signal.removeEventListener('abort', onAbort)
     }
   }
@@ -685,6 +745,8 @@ export function runOrcaJson(
       Object.assign(childEnv, sanitizeChildEnv({ [key]: value }))
     }
   }
+  const reapToken = `orca-bot-office-${process.pid}-${++reapTokenSeq}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  childEnv.ORCA_BOT_OFFICE_REAP_TOKEN = reapToken
   const invocation = buildCliInvocation(cli, args, { platform, env: childEnv })
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -711,13 +773,13 @@ export function runOrcaJson(
       resolve(value)
     }
     const onAbort = () => {
-      killChildTree(child)
+      killChildTree(child, reapToken)
       finishError(abortReasonToError(signal.reason, 'orca CLI 调用已取消'))
     }
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       timer = setTimeout(() => {
-        killChildTree(child)
+        killChildTree(child, reapToken)
         finishError(createTimeoutError(timeoutMs))
       }, Math.max(0, timeoutMs - 5))
     }
@@ -739,12 +801,12 @@ export function runOrcaJson(
         (error, stdout, stderr) => {
           if (error) {
             if (error.killed === true || error.code === 'ETIMEDOUT') {
-              killChildTree(child)
+              killChildTree(child, reapToken)
               finishError(createTimeoutError(timeoutMs))
               return
             }
             if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || signal?.aborted) {
-              killChildTree(child)
+              killChildTree(child, reapToken)
               finishError(abortReasonToError(signal?.reason, 'orca CLI 调用已取消'))
               return
             }
@@ -1040,7 +1102,7 @@ export async function collectSnapshot(options = {}) {
     const taskPromises = chatTargets.map((name) =>
       enqueueCall(selector, ['bot', 'chats', '--bot', name, '--all', '--json'], { timeoutMs: 5000 })
     )
-    chatsStatePromise = (async () => {
+    chatsStatePromise = trackPromise((async () => {
       const results = await Promise.all(taskPromises)
       const chatsByBot = {}
       const failedChatBots = []
@@ -1080,7 +1142,7 @@ export async function collectSnapshot(options = {}) {
         chatNotes.push(`采集已取消，未查询 ${abortSkipped} 个 bot 的 chats`)
       }
       return { chatsByBot, failedChatBots, chatFailureCount, chatNotes, chatsTruncated }
-    })()
+    })())
     return chatsStatePromise
   }
 
@@ -1088,6 +1150,11 @@ export async function collectSnapshot(options = {}) {
     if (budgetTimer) clearTimeout(budgetTimer)
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
     queue.dispose()
+  }
+  const pendingPromises = []
+  const trackPromise = (promise) => {
+    pendingPromises.push(promise)
+    return promise
   }
 
   try {
@@ -1119,26 +1186,27 @@ export async function collectSnapshot(options = {}) {
 
     const selector = environmentSelector
     const workerNotes = []
-    const workerPromise = fetchWorkerPages({
+    const workerPromise = trackPromise(fetchWorkerPages({
       callPage: (args) => enqueueCall(selector, args, { timeoutMs: 7000, priority: 'high' }),
       setReserved: (active) => queue.setReserved(active ? 1 : 0),
       notes: workerNotes,
       isBudgetExpired
-    })
-    const botsPromise =
+    }))
+    const botsPromise = trackPromise(
       botsProbeResult || enqueueCall(selector, ['bot', 'list', '--json'], { timeoutMs: 7000 })
-    const projectPromise = enqueueCall(selector, ['project', 'list', '--json'], { timeoutMs: 7000 })
-    const agentsPromise = enqueueCall(selector, ['agent', 'list', '--json'], { timeoutMs: 7000 })
-    const worktreesPromise = enqueueCall(selector, ['worktree', 'ps', '--json'], { timeoutMs: 7000 })
+    )
+    const projectPromise = trackPromise(enqueueCall(selector, ['project', 'list', '--json'], { timeoutMs: 7000 }))
+    const agentsPromise = trackPromise(enqueueCall(selector, ['agent', 'list', '--json'], { timeoutMs: 7000 }))
+    const worktreesPromise = trackPromise(enqueueCall(selector, ['worktree', 'ps', '--json'], { timeoutMs: 7000 }))
 
-    const botsResultPromise = Promise.resolve(botsPromise).then((result) => {
+    const botsResultPromise = trackPromise(Promise.resolve(botsPromise).then((result) => {
       if (result.ok && result.value && typeof result.value === 'object' && Array.isArray(result.value.bots)) {
         startChats(result.value)
       }
       return result
-    })
+    }))
 
-    const showsPromise = (async () => {
+    const showsPromise = trackPromise((async () => {
       const [workerResult, agentsResult, worktreesResult] = await Promise.all([
         workerPromise,
         agentsPromise,
@@ -1204,7 +1272,7 @@ export async function collectSnapshot(options = {}) {
         if (showFailures > 0) showNotes.push(`${showFailures} 个在途 worker 详情获取失败`)
       }
       return { hostIds, workerShows, showFailures, showInvalid, showsTruncated, showNotes }
-    })()
+    })())
 
     const botsResult = await botsResultPromise
     const settleRemaining = () =>
@@ -1392,6 +1460,20 @@ export async function collectSnapshot(options = {}) {
       notes
     })
   } finally {
+    for (const pending of pendingPromises) {
+      try {
+        Promise.resolve(pending).catch(() => {})
+      } catch {
+        // Ignore non-promise cleanup failures.
+      }
+    }
+    if (!controller.signal.aborted) {
+      try {
+        controller.abort(createAbortError('采集结束'))
+      } catch {
+        // Aborting an already aborted controller is harmless.
+      }
+    }
     cleanup()
   }
 }
