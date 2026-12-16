@@ -1,5 +1,7 @@
 # 像素 Bot 办公室需求确认稿
 
+> **事项 42** 追加了[全局状态栏入口、右侧栏与独立常驻展示需求](requirements-display.md)。展示方式和新增验收场景见该文，原有统计口径与 A1–A6、B1–B7 继续适用。下文保留原确认时的环境记录，后续实测见 [README](../README.md)。
+
 **状态：主人已确认需求，待实现复核与本机验收。** 依据主人、总经理的原始诉求与 [主 Issue #1](https://github.com/xunserver/orca-bot-office/issues/1)。项目使用独立目录 `/home/xun/Project/orca-bot-office`。提交 `193ab2d` 仅供了解现状，既有功能和预览图均未据此获得验收。
 
 ## 已确认的验收口径
