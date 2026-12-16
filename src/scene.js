@@ -49,6 +49,10 @@
     let fontEpoch = 0
     let visibilityAttached = false
     let unloadAttached = false
+    let dprMedia = null
+    let dprMediaHandler = null
+    let lastDpr = null
+    let frameErrors = 0
 
     function getDoc() {
       return global.document || null
@@ -59,12 +63,18 @@
       return Boolean(doc && (doc.visibilityState === 'hidden' || doc.hidden === true))
     }
 
+    function currentDprValue() {
+      const value = Number(global.devicePixelRatio)
+      return Number.isFinite(value) && value > 0 ? value : 1
+    }
+
     function resize() {
       const parent = canvas.parentElement
       const rect = canvas.getBoundingClientRect()
       const cssW = Math.max(320, Math.round(rect.width || (parent ? parent.clientWidth : 0) || 960))
       const logicalH = layout ? layout.H : 302
-      const dpr = Math.min(global.devicePixelRatio || 1, 2)
+      lastDpr = currentDprValue()
+      const dpr = Math.min(lastDpr, 2)
       const targetW = Math.round(cssW * dpr)
       const targetH = Math.round((targetW * logicalH) / SH.W)
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -104,19 +114,30 @@
     function onFrame(ts) {
       rafId = null
       if (!running || hidden) return
-      const now = typeof ts === 'number' ? ts : performance.now()
-      const elapsed = now - lastDrawStamp
-      if (pendingImmediate || lastDrawStamp === -Infinity || elapsed >= SH.FRAME_INTERVAL_MS - 1) {
-        pendingImmediate = false
-        lastDrawStamp = now
-        drawNow()
+      try {
+        const now = typeof ts === 'number' ? ts : performance.now()
+        const elapsed = now - lastDrawStamp
+        if (pendingImmediate || lastDrawStamp === -Infinity || elapsed >= SH.FRAME_INTERVAL_MS - 1) {
+          pendingImmediate = false
+          lastDrawStamp = now
+          drawNow()
+        }
+      } catch (_error) {
+        frameErrors += 1
+      } finally {
+        if (running && !hidden && rafId === null) {
+          rafId = global.requestAnimationFrame(onFrame)
+        }
       }
-      if (running && !hidden) rafId = global.requestAnimationFrame(onFrame)
     }
 
     function onFallbackTick() {
       if (!running || hidden) return
-      drawNow()
+      try {
+        drawNow()
+      } catch (_error) {
+        frameErrors += 1
+      }
     }
 
     function startFallbackLoop(immediate) {
@@ -160,6 +181,61 @@
       releaseCaches()
     }
 
+    function detachDprWatch() {
+      if (!dprMedia) return
+      try {
+        if (dprMediaHandler) {
+          if (typeof dprMedia.removeEventListener === 'function') {
+            dprMedia.removeEventListener('change', dprMediaHandler)
+          } else if (typeof dprMedia.removeListener === 'function') {
+            dprMedia.removeListener(dprMediaHandler)
+          }
+        }
+      } catch (_error) {
+        // Ignore listener cleanup failures.
+      }
+      dprMedia = null
+      dprMediaHandler = null
+    }
+
+    function attachDprWatch() {
+      detachDprWatch()
+      if (typeof global.matchMedia !== 'function') return
+      try {
+        const media = global.matchMedia(`(resolution: ${currentDprValue()}dppx)`)
+        if (!media) return
+        const handler = () => {
+          checkDprChange()
+          attachDprWatch()
+        }
+        if (typeof media.addEventListener === 'function') {
+          media.addEventListener('change', handler)
+        } else if (typeof media.addListener === 'function') {
+          media.addListener(handler)
+        } else {
+          return
+        }
+        dprMedia = media
+        dprMediaHandler = handler
+      } catch (_error) {
+        dprMedia = null
+        dprMediaHandler = null
+      }
+    }
+
+    function checkDprChange() {
+      const next = currentDprValue()
+      if (next === lastDpr) return
+      lastDpr = next
+      if (!running) return
+      resize()
+      requestDraw(true)
+    }
+
+    function onWindowResize() {
+      checkDprChange()
+    }
+
     function attachListeners() {
       const doc = getDoc()
       if (!visibilityAttached && doc && typeof doc.addEventListener === 'function') {
@@ -169,6 +245,7 @@
       if (!unloadAttached && typeof global.addEventListener === 'function') {
         global.addEventListener('pagehide', onUnload)
         global.addEventListener('beforeunload', onUnload)
+        global.addEventListener('resize', onWindowResize)
         unloadAttached = true
       }
     }
@@ -181,6 +258,7 @@
       if (unloadAttached && typeof global.removeEventListener === 'function') {
         global.removeEventListener('pagehide', onUnload)
         global.removeEventListener('beforeunload', onUnload)
+        global.removeEventListener('resize', onWindowResize)
       }
       visibilityAttached = false
       unloadAttached = false
@@ -210,7 +288,9 @@
       if (running) return
       running = true
       hidden = isDocumentHidden()
+      lastDpr = currentDprValue()
       attachListeners()
+      attachDprWatch()
       if (typeof ResizeObserver === 'function' && canvas.parentElement) {
         observer = new ResizeObserver(() => {
           resize()
@@ -234,6 +314,7 @@
       stopLoops()
       if (observer) observer.disconnect()
       observer = null
+      detachDprWatch()
       detachListeners()
       releaseCaches()
     }
@@ -271,6 +352,7 @@
         running,
         raf: hasRaf,
         fontEpoch,
+        frameErrors,
         measure: SH.parts && typeof SH.parts.getMeasureCacheStats === 'function'
           ? SH.parts.getMeasureCacheStats()
           : null
