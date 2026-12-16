@@ -145,3 +145,51 @@ python3 docs/perf/compare.py docs/perf/p4-base-564937a-auto.jsonl docs/perf/p4-f
 3. **实机与资源待验**：Windows 配对桌面真实插件刷新、录屏、状态栏物理点击与四张实机图（当前候选必须重测，不能沿用旧候选 `a7a24ec` 证据）、真实高 DPR/GPU、Window/Linux 10 分钟稳态进程树 CPU/分钟与峰值内存；F2 的真实宿主取消透传需在桌面桥接复验。
 4. **原评审/独立测试复验建议**：F1/F2/F3/F4/F5/F6/F7、T-03 与低风险脚本拦截项均建议按原复现步骤复验；F3 非 Linux POSIX 与清空环境变量的极端后代已如实收窄承诺，F2 剩余风险为宿主取消透传。
 5. **产物**：`docs/perf/p4-base-564937a-{auto.jsonl,summary.json}`、`docs/perf/p4-fix-r1-{auto.jsonl,summary.json}`、`docs/perf/p4-compare.txt`。README 已补充当前候选验证记录与历史 Windows 证据区分。
+
+## 6. 二次复验修复记录（P4-R2 · `fix/perf-r2`）
+
+日期：2026-12-16。基线：`main` `36bbe77`。分支：`fix/perf-r2`（先失败测试再修复）。提交：`af20edd`（失败测试）、`4bd13ea`（F4 残留）、`12ef4cb`（bfcache 恢复）、`c0dfb37`（文档/夹具脱敏）、本文件所在文档提交。
+
+### 6.1 F4 残留：内部 Promise 拒绝兜底仅在 finally 挂接
+
+- 根因：`collectSnapshot` 的 `trackPromise` 只把 Promise 记入列表，`catch` 直到 `finally` 才挂接；当 `showsPromise`/`workerPromise` 提前 rejection 而 `bot list` 等慢源仍 pending、主流程停在 `await botsResultPromise` 时，未处理拒绝触发 `unhandledRejection` 导致 Node 退出 1。
+- 修复：`trackPromise` 创建时立即 `Promise.resolve(promise).catch(() => {})` 处理拒绝，同时返回原始 Promise，等待方仍能收到真实错误；`finally` 中原延迟挂接逻辑移除。
+- 测试：新增 `collectSnapshot attaches internal rejection handling immediately while a slow source is pending`，覆盖 worker Promise 提前拒绝与 `showsPromise` 过滤提前拒绝两种时序（`bot list` 延迟 250 ms），断言捕获到真实错误且无 `unhandledRejection`。
+- 复现脚本实测：`node <tmp>/review_f4_unhandled_nolistener.mjs` 输出 `CAUGHT worker getter boom` / `DONE`，退出 0；`node <tmp>/p4-f4-early-nolistener.mjs` 输出 `{"error":"Error: worker getter late boom","unhandled":[],"rejections":[]}`，退出 0。
+- 剩余风险：后续新增内部 Promise 必须继续经 `trackPromise` 创建或自行挂接拒绝处理；外部注入的自定义 `run` 若忽略 signal 仍由原有预算/超时收敛。
+
+### 6.2 bfcache 恢复无轮询重启
+
+- 根因：`pagehide` 会清轮询定时器并取消在途请求，但缺少 `pageshow` 监听；恢复后 `pollDueAt` 为 null，`visibilitychange` 旧逻辑直接返回，自动轮询不再启动。
+- 修复：新增 `resumePolling` 供可见性恢复使用（auto 且 `mode==='auto'`、无在途请求；`pollDueAt===null` 立即补查，到期则清旧定时器后补查，未到期保持原计时）；新增 `pageshow` 监听，仅处理 `event.persisted===true`，隐藏时等待可见性恢复，自动关闭/示例模式不请求，并用活动请求判断避免与 `visibilitychange`/重复事件造成双重请求。
+- 测试：新增 `bfcache pageshow and visibility restore resume polling without duplicates`，覆盖非 persisted pageshow 忽略、pagehide 清计时、persisted 恢复立即请求、恢复后不重复请求且重新按 4 s 周期轮询、隐藏态 bfcache 恢复等待可见后只请求一次。
+- 剩余风险：测试为模拟事件，真实浏览器 bfcache 恢复时序与 Windows 桌面端行为仍需实机复验。
+
+### 6.3 历史文档/测试夹具残留本机路径与内网地址
+
+- 修复：`docs/requirements.md` 仓库路径改为 `<repo>`；`docs/architecture.md` 的 CLI 路径改为 `<orca-cli-path>`、缺失测试资源路径改为 `<orca-resources>/plugins/declarative/orca-test-register.mjs`；`docs/architecture-display.md` 同资源占位符；`src/office-data.test.ts` 夹具中的用户目录路径统一改为 `/workspace/...`，内网地址改为 `remote-host-a`/`remote-host-b`，断言同步更新且语义不变。
+- 扫描：对 `docs/`、`README.md`、`src/`、`scripts/`、`assets/`、`orca-plugin.json` 全量检索本机用户目录路径、临时目录绝对路径前缀与内网地址均无残留；运行时程序代码无本机路径默认值需要保留。
+- 提交：`c0dfb37`。
+
+### 6.4 校验与性能 sanity
+
+| 检查 | 命令 | 退出码 | 结果 |
+| --- | --- | ---: | --- |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 0 | `135/135` 通过（`office-data.test.ts` 69 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 37），0 失败/0 跳过 |
+| 清单校验 | `orca plugin validate . --json` | 0 | `ok:true`、`valid:true`、`errors:[]`、`capabilities:[]` |
+| 插件检查 | `orca plugin check . --json` | 0 | `ok:true`、`valid:true`、`errors:[]` |
+| 官方插件测试 | `orca plugin test . --json` | 1 | 环境阻塞：缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`（`ERR_MODULE_NOT_FOUND`，非断言失败） |
+
+同机成对 21 轮 `auto` sanity（基线 `564937a` vs `fix/perf-r2`，环境同 P4）：
+
+| 指标（ms） | 基线 P50 | 候选 P50 | 比值 P50 | 基线 P95 | 候选 P95 | 比值 P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| M1 `collectSnapshot` | 1956.00 | 1870.40 | 0.956 | 2055.14 | 2065.84 | 1.005 |
+| M2 请求→live 双 rAF | 1983.10 | 1902.30 | 0.959 | 2090.50 | 2095.20 | 1.002 |
+| Node CPU ms/轮 | 49.67 | 68.03 | 1.370 | 65.44 | 97.25 | 1.486 |
+| Node RSS MiB | 166.05 | 168.44 | 1.014 | 182.10 | 212.27 | 1.166 |
+| 请求开始间隔 | 5962.60 | 5872.10 | 0.985 | 6061.00 | 6071.70 | 1.002 |
+
+- 不变量：两端 21/21 `live`、5 间经理室、每轮 17 次 CLI、峰值并发 4，逐房计数均 `(1,0,3,1,0)`×21，M2 配对 21/21 无缺配；数据保存在 `docs/perf/p4r2-base-564937a-auto.jsonl`、`docs/perf/p4r2-fix-auto.jsonl` 与对应汇总、`docs/perf/p4r2-compare.txt`。
+- 结论：M1/M2 P50 约降 4%，P95 与基线相差 ≤0.5%，F4 与 bfcache 修复未见性能退化迹象；CPU/RSS 本批波动较大（候选折算分钟 CPU 仍偏高），10 分钟稳态资源门禁风险保持待验；5 倍目标仍未达，口径未变（宿主 Issue #11）。
+- 遗留：官方测试需完整资源宿主；Windows 配对桌面真实刷新/录屏/状态栏点击/四张实机图、真实高 DPR/GPU、10 分钟稳态进程树 CPU/分钟与内存待验；建议原评审/独立测试复验 F4 两个复现脚本、bfcache 恢复与文档/夹具残留扫描。

@@ -1,0 +1,80 @@
+{
+  "root": ".",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p4r2-fix",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 1902.3,
+        "p95": 2095.2,
+        "max": 2097.8
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 1744,
+        "p95": 1744,
+        "max": 1744
+      },
+      "drawMs": {
+        "n": 1180,
+        "p50": 1,
+        "p95": 1.5,
+        "max": 14.2
+      },
+      "frameDeltaMs": {
+        "n": 1179,
+        "p50": 100,
+        "p95": 100.6,
+        "max": 103.9
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 5872.1,
+        "p95": 6071.7,
+        "max": 6078.7
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 1870.4,
+          "p95": 2065.84,
+          "max": 2074.33
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 68.03,
+          "p95": 97.25,
+          "max": 139.24
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 168.44,
+          "p95": 212.27,
+          "max": 220.02
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p4r2-fix-auto.jsonl"
+    }
+  ]
+}
