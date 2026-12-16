@@ -1,0 +1,383 @@
+{
+  "schemaVersion": 1,
+  "probe": "orca-public-cli-readonly",
+  "cliVersion": "1.4.301",
+  "commandSchemaVersion": 1,
+  "commandCount": 433,
+  "batchRelatedCommands": [
+    {
+      "command": "computer get-app-state",
+      "summary": "Capture a compact accessibility snapshot of an app",
+      "usage": "orca computer get-app-state --app <name|bundle|pid:N> [--window-id <id> | --window-index <n>] [--worktree <selector> | --session <id>] [--element-index <n>] [--query <text>] [--max-elements <n>] [--restore-window] [--no-screenshot] [--screenshot-format <png|jpeg>] [--screenshot-scale <n>] [--screenshot-max-edge <px>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "worktree",
+        "session",
+        "app",
+        "window-id",
+        "window-index",
+        "restore-window",
+        "no-screenshot",
+        "screenshot-format",
+        "screenshot-scale",
+        "screenshot-max-edge",
+        "element-index",
+        "query",
+        "max-elements"
+      ]
+    },
+    {
+      "command": "diagnostics memory",
+      "summary": "Collect a memory snapshot for Orca and managed terminals",
+      "usage": "orca diagnostics memory [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment"
+      ]
+    },
+    {
+      "command": "snapshot",
+      "summary": "Capture an accessibility snapshot of the active browser tab",
+      "usage": "orca snapshot [--interactive] [--compact] [--depth <n>] [--selector <css>] [--urls] [--delta | --full] [--worktree <selector>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "interactive",
+        "compact",
+        "depth",
+        "selector",
+        "urls",
+        "delta",
+        "full",
+        "worktree",
+        "page"
+      ]
+    }
+  ],
+  "targetCommandFlags": {
+    "agent list": {
+      "usage": "orca agent list [--worktree <selector>] [--state <state>] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "worktree",
+        "state"
+      ]
+    },
+    "bot chats": {
+      "usage": "orca bot chats [--bot <name>] [--all] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "bot",
+        "all"
+      ]
+    },
+    "bot list": {
+      "usage": "orca bot list [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment"
+      ]
+    },
+    "orchestration run-show": {
+      "usage": "orca orchestration run-show --id <run_id> [--removed] [--cursor <cursor>] [--json] [--full]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "id",
+        "removed",
+        "cursor",
+        "full"
+      ]
+    },
+    "orchestration worker-list": {
+      "usage": "orca orchestration worker-list [--run <run_id>] [--terminal-state <active|reclaimable|retained|release_pending|release_unknown|released>] [--include-remote] [--on <server>] [--cursor <cursor>] [--limit <1-100>] [--json] [--full]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "run",
+        "terminal-state",
+        "include-remote",
+        "on",
+        "cursor",
+        "limit",
+        "full"
+      ]
+    },
+    "orchestration worker-show": {
+      "usage": "orca orchestration worker-show --dispatch <dispatch_id> [--json] [--full]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "dispatch",
+        "full"
+      ]
+    },
+    "project list": {
+      "usage": "orca project list [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment"
+      ]
+    },
+    "worktree ps": {
+      "usage": "orca worktree ps [--since <age>] [--limit <n>] [--agent-wait] [--json]",
+      "flags": [
+        "help",
+        "json",
+        "pairing-code",
+        "environment",
+        "since",
+        "limit",
+        "agent-wait"
+      ]
+    }
+  },
+  "limitProbes": [
+    {
+      "args": [
+        "orchestration",
+        "worker-list",
+        "--limit",
+        "0",
+        "--json"
+      ],
+      "exitCode": 1,
+      "errorCode": "invalid_argument",
+      "errorMessage": "Invalid positive safe integer for --limit: 0"
+    },
+    {
+      "args": [
+        "orchestration",
+        "worker-list",
+        "--limit",
+        "101",
+        "--json"
+      ],
+      "exitCode": 1,
+      "errorCode": "invalid_argument",
+      "errorMessage": "Too big: expected number to be <=100"
+    }
+  ],
+  "environments": [
+    {
+      "environment": "local",
+      "appVersion": "1.4.301",
+      "capabilityCount": 447,
+      "batchLikeCapabilities": [
+        "orchestration.federation-fleet-snapshot.v1",
+        "agent-session.queue-batch.v1",
+        "session-tabs.authoritative-inventory.v1"
+      ],
+      "commands": [
+        {
+          "name": "bot list",
+          "exitCode": 0,
+          "elapsedMs": 239.2,
+          "ok": true,
+          "shape": {
+            "bots": 7,
+            "unreachable": 0
+          }
+        },
+        {
+          "name": "project list",
+          "exitCode": 0,
+          "elapsedMs": 197,
+          "ok": true,
+          "shape": {
+            "projects": 11
+          }
+        },
+        {
+          "name": "agent list",
+          "exitCode": 0,
+          "elapsedMs": 253.1,
+          "ok": true,
+          "shape": {
+            "agents": 16,
+            "hostScope": {
+              "hostIds": 1,
+              "omittedHostIds": 0,
+              "omittedHostSelectors": 0
+            },
+            "truncated": false
+          }
+        },
+        {
+          "name": "worktree ps",
+          "exitCode": 0,
+          "elapsedMs": 221.9,
+          "ok": true,
+          "shape": {
+            "worktrees": 51,
+            "hostScope": {
+              "hostIds": 1,
+              "omittedHostIds": 0,
+              "omittedHostSelectors": 0
+            },
+            "truncated": false,
+            "totalCount": 51
+          }
+        },
+        {
+          "name": "orchestration worker-list",
+          "exitCode": 0,
+          "elapsedMs": 214.3,
+          "ok": true,
+          "shape": {
+            "workers": 100,
+            "page": {
+              "limit": 100,
+              "total": 517,
+              "hasMore": true,
+              "hasNextCursor": true
+            },
+            "scope": {
+              "source": "all"
+            },
+            "warnings": 1
+          }
+        },
+        {
+          "name": "orchestration worker-list --include-remote",
+          "exitCode": 0,
+          "elapsedMs": 232.5,
+          "ok": true,
+          "shape": {
+            "workers": 100,
+            "page": {
+              "limit": 100,
+              "total": 517,
+              "hasMore": true,
+              "hasNextCursor": true
+            },
+            "scope": {
+              "source": "all"
+            },
+            "warnings": 1
+          }
+        }
+      ]
+    },
+    {
+      "environment": "windows",
+      "appVersion": "1.4.308",
+      "capabilityCount": 484,
+      "batchLikeCapabilities": [
+        "orchestration.federation-fleet-snapshot.v1",
+        "agent-session.queue-batch.v1",
+        "session-tabs.authoritative-inventory.v1"
+      ],
+      "commands": [
+        {
+          "name": "bot list",
+          "exitCode": 0,
+          "elapsedMs": 283.1,
+          "ok": true,
+          "shape": {
+            "bots": 0
+          }
+        },
+        {
+          "name": "project list",
+          "exitCode": 0,
+          "elapsedMs": 272.5,
+          "ok": true,
+          "shape": {
+            "projects": 1
+          }
+        },
+        {
+          "name": "agent list",
+          "exitCode": 0,
+          "elapsedMs": 279.6,
+          "ok": true,
+          "shape": {
+            "agents": 0,
+            "hostScope": {
+              "hostIds": 1,
+              "omittedHostIds": 1,
+              "omittedHostSelectors": 1
+            },
+            "truncated": false
+          }
+        },
+        {
+          "name": "worktree ps",
+          "exitCode": 0,
+          "elapsedMs": 281.5,
+          "ok": true,
+          "shape": {
+            "worktrees": 1,
+            "hostScope": {
+              "hostIds": 1,
+              "omittedHostIds": 1,
+              "omittedHostSelectors": 1
+            },
+            "truncated": false,
+            "totalCount": 1
+          }
+        },
+        {
+          "name": "orchestration worker-list",
+          "exitCode": 0,
+          "elapsedMs": 301.1,
+          "ok": true,
+          "shape": {
+            "workers": 0,
+            "page": {
+              "limit": 100,
+              "total": 0,
+              "hasMore": false,
+              "hasNextCursor": false
+            },
+            "scope": {
+              "source": "all"
+            }
+          }
+        },
+        {
+          "name": "orchestration worker-list --include-remote",
+          "exitCode": 0,
+          "elapsedMs": 282.2,
+          "ok": true,
+          "shape": {
+            "workers": 0,
+            "page": {
+              "limit": 100,
+              "total": 0,
+              "hasMore": false,
+              "hasNextCursor": false
+            },
+            "scope": {
+              "source": "all"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

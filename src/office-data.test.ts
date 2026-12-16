@@ -1,4 +1,6 @@
 // @ts-nocheck -- the runtime modules are plain ESM; these tests run through `orca plugin test`.
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
@@ -2506,4 +2508,671 @@ test('runOrcaJson clears interpreter env for cmd.exe wrappers and direct executa
   assert.equal(realChild.r, null)
   assert.equal(realChild.b, null)
   assert.equal(realChild.k, 'keep')
+})
+
+function makeDeferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function waitUntil(predicate, timeoutMs = 2000) {
+  const startedAt = Date.now()
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error('waitUntil timed out')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function standardRun(calls, overrides = {}) {
+  const workerPages = overrides.workerPages || [
+    {
+      workers: dispatchesFixture(),
+      scope: { source: 'all' },
+      page: { total: dispatchesFixture().length, hasMore: false, nextCursor: null }
+    }
+  ]
+  return async (args) => {
+    calls.push(args.slice())
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    if (key === 'bot list --json') return overrides.botList || { bots: botsFixture, unreachable: [] }
+    if (key === 'project list --json') return { projects: projectsFixture }
+    if (key === 'agent list --json') {
+      return {
+        agents: agentsFixture,
+        truncated: false,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      }
+    }
+    if (key === 'worktree ps --json') {
+      return {
+        worktrees: worktreesFixture(),
+        truncated: false,
+        totalCount: worktreesFixture().length,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      }
+    }
+    if (key.startsWith('orchestration worker-list')) {
+      const cursorIndex = effective.indexOf('--cursor')
+      const index = cursorIndex >= 0 ? Number(String(effective[cursorIndex + 1]).replace(/^cursor-/, '')) - 1 : 0
+      return workerPages[Math.min(index, workerPages.length - 1)]
+    }
+    if (effective[0] === 'bot' && effective[1] === 'chats') {
+      const name = effective[effective.indexOf('--bot') + 1]
+      return chatsFixture[name] || { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+}
+
+test('collectSnapshot handles 0, 1 and 7 bots with bounded chat calls', async () => {
+  for (const count of [0, 1, 7]) {
+    const bots = []
+    if (count > 0) {
+      bots.push({
+        id: 'bot-gm',
+        name: '总经理',
+        agent: 'claude',
+        paused: false,
+        specialty: '统筹所有项目'
+      })
+    }
+    for (let index = 1; index < count; index += 1) {
+      bots.push({
+        id: `bot-m${index}`,
+        name: `项目${index} 项目经理`,
+        agent: 'claude',
+        paused: false,
+        specialty: `负责 project-${index} 的交付。`
+      })
+    }
+    const chatCalls = []
+    let maxActive = 0
+    let active = 0
+    const run = async (args) => {
+      const effective = args[0] === '--environment' ? args.slice(2) : args
+      const key = effective.join(' ')
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await Promise.resolve()
+      try {
+        if (key === 'bot list --json') return { bots, unreachable: [] }
+        if (key === 'project list --json') return { projects: [] }
+        if (key === 'agent list --json') {
+          return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+        }
+        if (key === 'worktree ps --json') {
+          return {
+            worktrees: [],
+            truncated: false,
+            totalCount: 0,
+            hostScope: { hostIds: ['local'], omittedHostIds: [] }
+          }
+        }
+        if (key === 'orchestration worker-list --full --json') {
+          return { workers: [], scope: { source: 'all' }, page: { total: 0, hasMore: false, nextCursor: null } }
+        }
+        if (effective[0] === 'bot' && effective[1] === 'chats') {
+          const name = effective[effective.indexOf('--bot') + 1]
+          chatCalls.push(name)
+          return { bot: name, chats: [] }
+        }
+        throw new Error(`unexpected orca args: ${key}`)
+      } finally {
+        active -= 1
+      }
+    }
+    const snapshot = await collectSnapshot({ mode: 'auto', now: () => 1000, run })
+    assert.equal(snapshot.source, 'live')
+    assert.equal(chatCalls.length, count)
+    assert.equal(snapshot.projects.length, Math.max(0, count - 1))
+    assert.ok(maxActive <= 4)
+    if (count === 0) assert.ok(snapshot.notes.includes('bot 列表为空'))
+  }
+})
+
+test('collectSnapshot uses explicit environment concurrently and starts chats before pagination finishes', async () => {
+  const calls = []
+  const gates = new Map()
+  const gateFor = (name) => {
+    if (!gates.has(name)) gates.set(name, makeDeferred())
+    return gates.get(name)
+  }
+  let active = 0
+  let maxActive = 0
+  let pageResolved = false
+  const run = async (args) => {
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    calls.push({ key, args: args.slice() })
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    try {
+      if (key === 'bot list --json') return await gateFor('bot').promise
+      if (key === 'project list --json') return await gateFor('project').promise
+      if (key === 'agent list --json') return await gateFor('agent').promise
+      if (key === 'worktree ps --json') return await gateFor('worktree').promise
+      if (key === 'orchestration worker-list --full --json') {
+        const value = await gateFor('worker').promise
+        pageResolved = true
+        return value
+      }
+      if (effective[0] === 'bot' && effective[1] === 'chats') return { bot: effective[2], chats: [] }
+      throw new Error(`unexpected orca args: ${key}`)
+    } finally {
+      active -= 1
+    }
+  }
+  const promise = collectSnapshot({ mode: 'auto', environment: 'env-fast', now: () => 1, run })
+  await waitUntil(() => calls.length >= 4)
+  assert.equal(calls.every((call) => call.args[0] === '--environment' && call.args[1] === 'env-fast'), true)
+  assert.equal(maxActive, 4)
+  assert.ok(calls.some((call) => call.key === 'bot list --json'))
+  assert.ok(calls.some((call) => call.key.includes('worker-list')))
+  assert.ok(calls.some((call) => call.key === 'project list --json'))
+  assert.ok(calls.some((call) => call.key === 'agent list --json'))
+  gateFor('bot').resolve({ bots: [{ id: 'bot-gm', name: '总经理', agent: 'claude', specialty: '统筹' }], unreachable: [] })
+  gateFor('project').resolve({ projects: [] })
+  gateFor('agent').resolve({
+    agents: [],
+    truncated: false,
+    hostScope: { hostIds: ['local'], omittedHostIds: [] }
+  })
+  await waitUntil(
+    () => calls.some((call) => call.key === 'worktree ps --json') && calls.some((call) => call.key.startsWith('bot chats'))
+  )
+  assert.equal(pageResolved, false, 'chats must start before pagination finishes')
+  gateFor('worktree').resolve({
+    worktrees: [],
+    truncated: false,
+    totalCount: 0,
+    hostScope: { hostIds: ['local'], omittedHostIds: [] }
+  })
+  gateFor('worker').resolve({
+    workers: [],
+    scope: { source: 'all' },
+    page: { total: 0, hasMore: false, nextCursor: null }
+  })
+  const snapshot = await promise
+  assert.equal(snapshot.source, 'live')
+  assert.ok(maxActive <= 4)
+})
+
+test('collectSnapshot completes 1, 6 and 20 worker-list pages in cursor order', async () => {
+  for (const pageCount of [1, 6, 20]) {
+    const workerCalls = []
+    const run = async (args) => {
+      const effective = args[0] === '--environment' ? args.slice(2) : args
+      const key = effective.join(' ')
+      if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+      if (key === 'project list --json') return { projects: projectsFixture }
+      if (key === 'agent list --json') {
+        return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      }
+      if (key === 'worktree ps --json') {
+        return {
+          worktrees: worktreesFixture(),
+          truncated: false,
+          totalCount: worktreesFixture().length,
+          hostScope: { hostIds: ['local'], omittedHostIds: [] }
+        }
+      }
+      if (key.startsWith('orchestration worker-list')) {
+        workerCalls.push(effective.slice())
+        const cursorIndex = effective.indexOf('--cursor')
+        const index = cursorIndex >= 0 ? Number(String(effective[cursorIndex + 1]).replace(/^cursor-/, '')) : 1
+        const hasMore = index < pageCount
+        return {
+          workers: [],
+          scope: { source: 'all' },
+          page: { total: 0, hasMore, nextCursor: hasMore ? `cursor-${index + 1}` : null }
+        }
+      }
+      if (effective[0] === 'bot' && effective[1] === 'chats') {
+        const name = effective[effective.indexOf('--bot') + 1]
+        return chatsFixture[name] || { bot: name, chats: [] }
+      }
+      throw new Error(`unexpected orca args: ${key}`)
+    }
+    const snapshot = await collectSnapshot({ mode: 'auto', now: () => 123, run })
+    assert.equal(workerCalls.length, pageCount)
+    assert.equal(workerCalls[0].includes('--cursor'), false)
+    for (let index = 1; index < workerCalls.length; index += 1) {
+      assert.equal(workerCalls[index].includes('--cursor'), true)
+      assert.equal(workerCalls[index][workerCalls[index].indexOf('--cursor') + 1], `cursor-${index + 1}`)
+    }
+    assert.equal(snapshot.source, 'live')
+    assert.equal(snapshot.totals.workers, 0)
+  }
+})
+
+test('collectSnapshot includes in-flight workers from the last page of six', async () => {
+  const pages = []
+  for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+    pages.push(
+      Array.from({ length: 100 }, (_, index) => ({
+        dispatchId: `hist-${pageIndex}-${index}`,
+        taskId: `hist-task-${pageIndex}-${index}`,
+        workerState: 'succeeded',
+        dispatchStatus: 'completed',
+        terminalState: 'released',
+        projection: {
+          parent: null,
+          host: { kind: 'local', id: 'local' },
+          outcome: 'succeeded',
+          stage: { activity: 'unknown' }
+        }
+      }))
+    )
+  }
+  pages.push([activeDispatch('ctx-last-page', IDS.pixelWorker)])
+  const calls = []
+  const run = standardRun(calls, {
+    workerPages: pages.map((workers, index) => ({
+      workers,
+      scope: { source: 'all' },
+      page: {
+        limit: 100,
+        total: 501,
+        hasMore: index < 5,
+        nextCursor: index < 5 ? `cursor-${index + 2}` : null
+      }
+    }))
+  })
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 2000, run })
+  const workerCalls = calls.filter((args) => args.join(' ').startsWith('orchestration worker-list'))
+  assert.equal(workerCalls.length, 6)
+  assert.equal(snapshot.source, 'live')
+  const pixel = snapshot.projects.find((project) => project.name === '像素办公室')
+  assert.equal(pixel.totalWorkers, 1)
+  assert.equal(pixel.workers[0].dispatchId, 'ctx-last-page')
+  assert.equal(pixel.workers[0].sessionId, IDS.pixelWorker)
+})
+
+test('collectSnapshot queries 20 missing-session details at the boundary and stops at 21', async () => {
+  const makeDispatch = (index) => ({
+    dispatchId: `ctx-missing-${index}`,
+    taskId: `task-missing-${index}`,
+    workerState: 'ready',
+    dispatchStatus: 'dispatched',
+    terminalState: 'active',
+    projection: {
+      parent: null,
+      host: { kind: 'local', id: 'local' },
+      stage: { worker: 'ready', dispatch: 'dispatched', activity: 'working' },
+      outcome: 'in_progress',
+      liveness: { verdict: 'live' }
+    }
+  })
+  for (const count of [20, 21]) {
+    const dispatches = Array.from({ length: count }, (_, index) => makeDispatch(index))
+    const showCalls = []
+    const run = async (args) => {
+      const effective = args[0] === '--environment' ? args.slice(2) : args
+      const key = effective.join(' ')
+      if (key === 'bot list --json') return { bots: botsFixture, unreachable: [] }
+      if (key === 'project list --json') return { projects: projectsFixture }
+      if (key === 'agent list --json') {
+        return { agents: agentsFixture, truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      }
+      if (key === 'worktree ps --json') {
+        return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+      }
+      if (key === 'orchestration worker-list --full --json') {
+        return {
+          workers: dispatches,
+          scope: { source: 'all' },
+          page: { total: dispatches.length, hasMore: false, nextCursor: null }
+        }
+      }
+      if (key.startsWith('orchestration worker-show --dispatch ')) {
+        const dispatchId = effective[effective.indexOf('--dispatch') + 1]
+        showCalls.push(dispatchId)
+        return { dispatch: { id: dispatchId, depth: 1, creatorDispatchId: null }, worker: {} }
+      }
+      if (effective[0] === 'bot' && effective[1] === 'chats') {
+        const name = effective[effective.indexOf('--bot') + 1]
+        return chatsFixture[name] || { bot: name, chats: [] }
+      }
+      throw new Error(`unexpected orca args: ${key}`)
+    }
+    const snapshot = await collectSnapshot({ mode: 'auto', now: () => 3000, run })
+    assert.equal(showCalls.length, 20)
+    assert.equal(snapshot.unattributed.length, count)
+    if (count === 20) {
+      assert.equal(snapshot.source, 'live')
+      assert.equal(snapshot.notes.some((note) => note.includes('超过 20')), false)
+    } else {
+      assert.equal(snapshot.source, 'partial')
+      assert.ok(snapshot.notes.some((note) => note.includes('超过 20')))
+    }
+  }
+})
+
+test('collectSnapshot stops queued requests on budget expiry and ignores late results', async () => {
+  const calls = []
+  const gate = makeDeferred()
+  const run = async (args) => {
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    calls.push(key)
+    if (key === 'orchestration worker-list --full --json') {
+      await gate.promise
+      return { workers: [], scope: { source: 'all' }, page: { total: 0, hasMore: false, nextCursor: null } }
+    }
+    throw new Error(`unexpected late request: ${key}`)
+  }
+  const startedAt = Date.now()
+  const snapshot = await collectSnapshot({
+    mode: 'auto',
+    environment: 'env-budget',
+    budgetMs: 80,
+    concurrency: 1,
+    now: () => 1,
+    run
+  })
+  const elapsed = Date.now() - startedAt
+  assert.ok(elapsed < 500, `budget should bound collection, took ${elapsed}ms`)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0], 'orchestration worker-list --full --json')
+  assert.equal(snapshot.source, 'error')
+  gate.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(calls.length, 1)
+})
+
+test('collectSnapshot counts queue wait against the overall budget', async () => {
+  const observed = []
+  const gate = makeDeferred()
+  const run = async (args, opts) => {
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    observed.push({ key, timeoutMs: opts?.timeoutMs })
+    if (key === 'orchestration worker-list --full --json') {
+      await gate.promise
+      return { workers: [], scope: { source: 'all' }, page: { total: 0, hasMore: false, nextCursor: null } }
+    }
+    if (key === 'bot list --json') {
+      return { bots: [{ id: 'bot-gm', name: '总经理', agent: 'claude', specialty: '统筹' }], unreachable: [] }
+    }
+    if (key === 'project list --json') return { projects: [] }
+    if (key === 'agent list --json') {
+      return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'worktree ps --json') {
+      return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (effective[0] === 'bot' && effective[1] === 'chats') return { chats: [] }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const promise = collectSnapshot({
+    mode: 'auto',
+    environment: 'env-wait',
+    budgetMs: 400,
+    concurrency: 1,
+    now: () => 1,
+    run
+  })
+  await waitUntil(() => observed.length === 1)
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  gate.resolve()
+  const snapshot = await promise
+  assert.equal(snapshot.source, 'live')
+  const later = observed.filter((item) => item.key !== 'orchestration worker-list --full --json')
+  assert.ok(later.length > 0)
+  assert.ok(later.every((item) => item.timeoutMs > 0 && item.timeoutMs < 400))
+})
+
+test('collectSnapshot keeps concurrent calls for different environments isolated', async () => {
+  const callsByEnv = { 'env-x': [], 'env-y': [] }
+  const runFor = (environment, botName) => async (args) => {
+    const scoped = args[0] === '--environment' ? args.slice(2) : args
+    const key = scoped.join(' ')
+    if (args[0] === '--environment') callsByEnv[environment].push(scoped.join(' '))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    if (key === 'bot list --json') {
+      return {
+        bots: [{ id: `bot-${environment}`, name: botName, agent: 'claude', specialty: '统筹' }],
+        unreachable: []
+      }
+    }
+    if (key === 'project list --json') return { projects: [] }
+    if (key === 'agent list --json') {
+      return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'worktree ps --json') {
+      return {
+        worktrees: [],
+        truncated: false,
+        totalCount: 0,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return { workers: [], scope: { source: 'all' }, page: { total: 0, hasMore: false, nextCursor: null } }
+    }
+    if (scoped[0] === 'bot' && scoped[1] === 'chats') return { chats: [] }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const [x, y] = await Promise.all([
+    collectSnapshot({ mode: 'auto', environment: 'env-x', now: () => 1, run: runFor('env-x', '经理 X') }),
+    collectSnapshot({ mode: 'auto', environment: 'env-y', now: () => 2, run: runFor('env-y', '经理 Y') })
+  ])
+  assert.equal(x.generalManager.name, '经理 X')
+  assert.equal(y.generalManager.name, '经理 Y')
+  assert.ok(callsByEnv['env-x'].length > 0 && callsByEnv['env-y'].length > 0)
+  assert.equal(callsByEnv['env-x'].some((call) => call.includes('经理 Y')), false)
+  assert.equal(callsByEnv['env-y'].some((call) => call.includes('经理 X')), false)
+})
+
+test('collectSnapshot matches direct buildSnapshot for normalized full fixtures', async () => {
+  const calls = []
+  const allDispatches = dispatchesFixture()
+  const run = standardRun(calls, {
+    workerPages: [
+      {
+        workers: allDispatches.slice(0, 6),
+        scope: { source: 'all' },
+        page: { total: allDispatches.length, hasMore: true, nextCursor: 'cursor-2' }
+      },
+      {
+        workers: allDispatches.slice(6),
+        scope: { source: 'all' },
+        page: { total: allDispatches.length, hasMore: false, nextCursor: null }
+      }
+    ]
+  })
+  const collected = await collectSnapshot({ mode: 'auto', now: () => 4242, run })
+  const direct = buildSnapshot(rawFixture({ now: 4242 }))
+  const normalize = (snapshot) => {
+    const copy = JSON.parse(JSON.stringify(snapshot))
+    copy.generatedAt = 0
+    copy.notes = [...copy.notes].sort()
+    return copy
+  }
+  assert.deepEqual(normalize(collected), normalize(direct))
+})
+
+test('office.snapshot coalesces by target and cancels shared work only after the last subscriber leaves', async () => {
+  const starts = []
+  const handler = createOfficeSnapshotHandler({
+    now: () => 555,
+    collect: async (options) => {
+      const entry = { options, deferred: makeDeferred() }
+      starts.push(entry)
+      return await entry.deferred.promise
+    }
+  })
+  const acA = new AbortController()
+  const acB = new AbortController()
+  const pA = handler({ mode: 'auto', environment: 'env-a', signal: acA.signal })
+  const pB = handler({ mode: 'auto', environment: 'env-a', signal: acB.signal })
+  const pOther = handler({ mode: 'auto', environment: 'env-b' })
+  const pSample = handler({ mode: 'sample', environment: 'env-a' })
+  await waitUntil(() => starts.length === 3)
+  assert.equal(starts[0].options.environment, 'env-a')
+  assert.equal(starts[0].options.mode, 'auto')
+  assert.equal(starts[1].options.environment, 'env-b')
+  assert.equal(starts[2].options.mode, 'sample')
+  acA.abort()
+  let abortError = null
+  try {
+    await pA
+  } catch (error) {
+    abortError = error
+  }
+  assert.ok(abortError && abortError.name === 'AbortError')
+  assert.equal(starts[0].options.signal.aborted, false)
+  const snapB = { source: 'live', projects: [], tag: 'b' }
+  starts[0].deferred.resolve(snapB)
+  assert.deepEqual(await pB, snapB)
+  const snapOther = { source: 'live', projects: [], tag: 'other' }
+  const snapSample = { source: 'sample', projects: [], tag: 'sample' }
+  starts[1].deferred.resolve(snapOther)
+  starts[2].deferred.resolve(snapSample)
+  assert.deepEqual(await pOther, snapOther)
+  assert.deepEqual(await pSample, snapSample)
+
+  const acC = new AbortController()
+  const acD = new AbortController()
+  const pC = handler({ mode: 'auto', environment: 'env-a', signal: acC.signal })
+  const pD = handler({ mode: 'auto', environment: 'env-a', signal: acD.signal })
+  await waitUntil(() => starts.length === 4)
+  acC.abort()
+  await Promise.allSettled([pC])
+  assert.equal(starts[3].options.signal.aborted, false)
+  acD.abort()
+  await Promise.allSettled([pD])
+  assert.equal(starts[3].options.signal.aborted, true)
+
+  const pNew1 = handler({ mode: 'auto', environment: 'env-a' })
+  await waitUntil(() => starts.length === 5)
+  const pNew2 = handler({ mode: 'auto', environment: 'env-a' })
+  assert.equal(starts.length, 5)
+  starts[3].deferred.resolve({ source: 'error', projects: [], tag: 'old-late' })
+  const newSnapshot = { source: 'live', projects: [], tag: 'new' }
+  starts[4].deferred.resolve(newSnapshot)
+  assert.deepEqual(await pNew1, newSnapshot)
+  assert.deepEqual(await pNew2, newSnapshot)
+})
+
+test('runOrcaJson reaps descendant processes when a call times out', async () => {
+  const pidFile = path.join(os.tmpdir(), `orca-descendant-${process.pid}-${Date.now()}.pid`)
+  const childScript = [
+    "const {spawn}=require('child_process')",
+    "const fs=require('fs')",
+    "const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'})",
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))`,
+    'setInterval(()=>{},1000)'
+  ].join(';')
+  try {
+    let timeoutError = null
+    try {
+      await runOrcaJson(['-e', childScript], { cli: process.execPath, timeoutMs: 180 })
+    } catch (error) {
+      timeoutError = error
+    }
+    assert.ok(timeoutError && timeoutError.code === 'timeout')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const descendantPid = Number(fs.readFileSync(pidFile, 'utf8'))
+    let alive = true
+    try {
+      process.kill(descendantPid, 0)
+    } catch {
+      alive = false
+    }
+    if (alive) {
+      try {
+        process.kill(descendantPid, 'SIGKILL')
+      } catch {
+        // Best-effort cleanup for a failed assertion.
+      }
+    }
+    assert.equal(alive, false, `descendant ${descendantPid} should be reaped after timeout`)
+  } finally {
+    try {
+      fs.unlinkSync(pidFile)
+    } catch {
+      // The file may not exist if the child failed before writing it.
+    }
+  }
+})
+
+test('collectSnapshot does not retry failed sources, pages or chats beyond the limit', async () => {
+  const counts = new Map()
+  const bump = (key) => counts.set(key, (counts.get(key) || 0) + 1)
+  const run = async (args) => {
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    bump(key)
+    if (key === 'bot list --json') {
+      return {
+        bots: [
+          { id: 'bot-gm', name: '总经理', agent: 'claude', specialty: '统筹' },
+          { id: 'bot-m', name: '失败项目经理', agent: 'claude', specialty: '负责 project-1 交付。' }
+        ],
+        unreachable: []
+      }
+    }
+    if (key === 'project list --json') return { projects: [] }
+    if (key === 'agent list --json') {
+      return { agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'worktree ps --json') {
+      return { worktrees: [], truncated: false, totalCount: 0, hostScope: { hostIds: ['local'], omittedHostIds: [] } }
+    }
+    if (key === 'orchestration worker-list --full --json') {
+      return {
+        workers: [],
+        scope: { source: 'all' },
+        page: { total: 0, hasMore: true, nextCursor: 'cursor-2' }
+      }
+    }
+    if (key === 'orchestration worker-list --full --json --cursor cursor-2') {
+      throw new Error('pagination denied')
+    }
+    if (effective[0] === 'bot' && effective[1] === 'chats') {
+      const name = effective[effective.indexOf('--bot') + 1]
+      if (name === '失败项目经理') throw new Error('chats denied')
+      return { bot: name, chats: [] }
+    }
+    throw new Error(`unexpected orca args: ${key}`)
+  }
+  const snapshot = await collectSnapshot({ mode: 'auto', now: () => 1, run })
+  assert.equal(snapshot.source, 'partial')
+  assert.equal(counts.get('orchestration worker-list --full --json'), 1)
+  assert.equal(counts.get('orchestration worker-list --full --json --cursor cursor-2'), 1)
+  assert.equal(counts.get('bot chats --bot 失败项目经理 --all --json'), 1)
+  assert.equal(counts.get('bot chats --bot 总经理 --all --json'), 1)
+  assert.equal([...counts.values()].every((count) => count === 1), true)
+  assert.equal(snapshot.projects.every((project) => project.totalWorkers === null), true)
+  assert.ok(snapshot.notes.some((note) => note.includes('pagination denied')))
+  assert.ok(snapshot.notes.some((note) => note.includes('失败项目经理')))
+})
+
+test('office.snapshot recovers after failure and does not persist completed snapshots', async () => {
+  let calls = 0
+  const handler = createOfficeSnapshotHandler({
+    now: () => 700,
+    collect: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('first collect failed')
+      return { source: 'live', projects: [], marker: calls }
+    }
+  })
+  const failed = await handler({ mode: 'auto' })
+  assert.equal(failed.source, 'error')
+  assert.ok(failed.notes.some((note) => note.includes('first collect failed')))
+  const second = await handler({ mode: 'auto' })
+  assert.equal(calls, 2)
+  assert.equal(second.source, 'live')
+  assert.equal(second.marker, 2)
+  const third = await handler({ mode: 'auto' })
+  assert.equal(calls, 3)
+  assert.equal(third.marker, 3)
 })
