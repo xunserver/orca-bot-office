@@ -1,0 +1,80 @@
+{
+  "root": "/home/xun/Project/orca-bot-office",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p3-main",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 1596.8,
+        "p95": 1702.8,
+        "max": 1717.2
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 1661.7,
+        "p95": 1661.7,
+        "max": 1661.7
+      },
+      "drawMs": {
+        "n": 1128,
+        "p50": 1,
+        "p95": 1.4,
+        "max": 13.8
+      },
+      "frameDeltaMs": {
+        "n": 1127,
+        "p50": 100,
+        "p95": 100.2,
+        "max": 101.7
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 5567.8,
+        "p95": 5679.5,
+        "max": 5692.4
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 1563.3,
+          "p95": 1675.48,
+          "max": 1687.12
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 57.77,
+          "p95": 114.2,
+          "max": 115.67
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 151.75,
+          "p95": 188.01,
+          "max": 189.12
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p3-main-auto.jsonl"
+    }
+  ]
+}

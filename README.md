@@ -124,6 +124,14 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 
 主题口径：浅色主题切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。
 
+## 性能集成复验（P1 + P2 合并后 main）
+
+2026-12-16 将 `feat/perf-collect` 与 `feat/perf-panel` 按序合并到 `main`（合并提交 `418fc60`、`fb2ff4f`，无冲突），完整报告与同机成对基准见 [docs/perf/p3-integration-report.md](docs/perf/p3-integration-report.md)、[P1 报告](docs/perf/perf-collect-report.md)、[P2 报告](docs/perf/p2-panel-report.md)。
+
+- 本地等价测试 `123/123` 通过（`office-data.test.ts` 63 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 31）；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs` 退出 1。
+- 同机成对 21 轮 auto（首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI）：相对基线 `564937a`，M1 P50/P95 为 `0.798/0.822`（1563.30/1675.48 对 1959.72/2037.49 ms），M2 P50/P95 为 `0.803/0.821`（1596.80/1702.80 对 1989.50/2073.70 ms），约提升 1.25x，**未达到 5 倍验收**。
+- 未达 5 倍的主因是 `worker-list` 6 页串行分页固定链；公开 CLI 暂无合规批量只读接口，缺口与契约建议见 [docs/perf/host-batch-gap.md](docs/perf/host-batch-gap.md)（Issue #11）。另有 Node CPU/分钟与 RSS 尾部分位、首帧绘制峰值等资源门禁风险，详见集成报告。
+
 ## 目录结构
 
 ```text
@@ -131,15 +139,16 @@ orca-plugin.json           清单（trusted-worker，面板 office，entry src/p
 docs/requirements.md       已确认需求与验收条件
 docs/architecture.md       架构、直接归属契约、任务与验收映射
 docs/architecture-perf.md  性能基线、优化方案与验收计划
-docs/perf/                 脱敏采样数据、探针与统计脚本
+docs/perf/                 脱敏采样数据、探针/统计脚本、宿主能力证据与 P1/P2/P3 报告
+scripts/perf/              panel-bench.mjs、visual-parity.mjs 性能与视觉对照脚本
 src/
   panel.html / panel.css / panel.js   面板外壳、控件、主题、轮询、状态与降级逻辑
   scene-shared.js / scene-parts.js / scene-chars.js / scene-layout.js / scene-draw.js / scene.js  像素场景绘制与布局
   worker.mjs               worker 入口，注册 office.snapshot 请求
   collector.mjs            按契约采集当前宿主数据
   office-data.mjs          数据归一化、直接归属、去重统计、示例数据
-  office-data.test.ts      50 项数据层测试
-  panel.test.ts            23 项面板与布局测试
+  office-data.test.ts      63 项数据层与采集契约测试
+  panel.test.ts            31 项面板刷新、布局与场景缓存测试
   orca-ui-cli.mjs          状态栏 openOffice 命令：插件键解析、CLI 直达面板、超时/失败提示/脱敏
   orca-ui-cli.test.ts      29 项状态栏入口测试
 assets/                    Ark Pixel 字体子集与 OFL 许可证

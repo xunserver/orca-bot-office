@@ -1,0 +1,80 @@
+{
+  "root": "/tmp/orca-bot-office-baseline-564937a",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p3-base-564937a",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 1989.5,
+        "p95": 2073.7,
+        "max": 3075.5
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 2145.9,
+        "p95": 2145.9,
+        "max": 2145.9
+      },
+      "drawMs": {
+        "n": 1227,
+        "p50": 1.7,
+        "p95": 2.3,
+        "max": 7.3
+      },
+      "frameDeltaMs": {
+        "n": 1226,
+        "p50": 100,
+        "p95": 100.1,
+        "max": 101.3
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 5965.8,
+        "p95": 6047,
+        "max": 7060.8
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 1959.72,
+          "p95": 2037.49,
+          "max": 3053.31
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 51.27,
+          "p95": 99.37,
+          "max": 101
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 166.11,
+          "p95": 171.78,
+          "max": 172.96
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p3-base-564937a-auto.jsonl"
+    }
+  ]
+}
