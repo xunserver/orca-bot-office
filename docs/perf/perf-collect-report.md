@@ -12,15 +12,15 @@
 
 - Linux 宿主：Orca serve/CLI `1.4.301`，Node `v24.21.0`，Linux `6.8.0-151-generic` x86_64，Ryzen 7 5700G 虚拟机 8 vCPU、约 15.1 GiB RAM。
 - 配对 Windows：Orca Desktop `1.4.308`（只读探测，经 `--environment windows`，未改状态）。
-- 浏览器：Playwright `1.66.0`（`/home/xun/.npm/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs`）、Chromium Headless Shell `160.0.8195.19`。页面 900×720、DPR 1、深色；仅用本地 HTML/CSS/JS 与函数桥接真实 handler/CLI。
+- 浏览器：Playwright `1.66.0`（`<playwright-index.mjs>`）、Chromium Headless Shell `160.0.8195.19`。页面 900×720、DPR 1、深色；仅用本地 HTML/CSS/JS 与函数桥接真实 handler/CLI。
 - 数据规模：本轮 7 bot、5 间经理室、`worker-list` 517 条（6 页，100×5+17），每轮 17 次 CLI。
-- 基线副本：`git archive 564937a | tar -x -C /tmp/orca-bot-office-baseline-564937a`。
+- 基线副本：`git archive 564937a | tar -x -C <tmp>/orca-bot-office-baseline-564937a`。
 
 ```sh
-cd /home/xun/orca/workspaces/orca-bot-office/perf-collect
-export ORCA_CLI_COMMAND=/home/xun/.config/orca/cli/bin/orca
-export PW=/home/xun/.npm/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs
-export CHROME_PATH=/home/xun/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell
+cd <perf-collect-worktree>
+export ORCA_CLI_COMMAND=<orca-cli-path>
+export PW=<playwright-index.mjs>
+export CHROME_PATH=<chromium-headless-shell-path>
 
 # 宿主能力只读探测（结果见 docs/perf/host-capability.json）
 node docs/perf/host-capability.mjs
@@ -97,10 +97,10 @@ ORCA_COLLECT_CONCURRENCY=5 node docs/perf/probe.mjs collect 21 > docs/perf/concu
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 本地等价测试 | `node /home/xun/Project/orca-bot-office/.orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；115/115 通过（`office-data.test.ts` 63 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 23），0 失败 |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；115/115 通过（`office-data.test.ts` 63 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 23），0 失败 |
 | 插件清单校验 | `orca plugin validate . --json` | 退出 0；`ok:true`、`result.valid:true`、`errors:[]`，`capabilities: []`、`execution: trusted-worker` |
 | 插件检查 | `orca plugin check . --json` | 退出 0；`ok:true`、`result.valid:true`、`errors:[]` |
-| 官方插件测试 | `orca plugin test . --json` | 退出 1：本机缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（与既有 README 记录的 headless 资源阻塞一致，非插件断言失败） |
+| 官方插件测试 | `orca plugin test . --json` | 退出 1：本机缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`（与既有 README 记录的 headless 资源阻塞一致，非插件断言失败） |
 
 回归覆盖保持：schemaVersion 2 快照契约、浅深主题、900×720、状态栏入口、安全/脱敏/降级、归属反例（直接归属、同项目多经理、远程/跨宿主、总经理直属、助理、间接与冲突、终态但终端活跃史）均通过既有测试。
 
