@@ -44,6 +44,14 @@ orca plugin dev unload /home/xun/Project/orca-bot-office
 
 当前 Linux 开发宿主是 headless 的 `orca serve`（无桌面窗口）：`orca plugin dev load` 返回 `Plugin service is not available on this runtime`，`orca plugin shot` 返回 `Showing plugin panels is only available in the Orca desktop app`。桌面加载、授权与四张实图已通过配对的 Windows Orca Desktop（`--environment windows`）完成，见下方验证结果与 `shots/office-*.png`；官方 `orca plugin test` 仍需在含完整 declarative 测试资源的宿主复测。
 
+## 全局底部状态栏入口
+
+`orca-plugin.json` 声明 `contributes.statusBarItems`（id `office`、文字「办公室」、机器人图标、中性色、hover 提示）与 `contributes.commands` 命令 `openOffice`。插件运行期间，每个 Orca 窗口的底部状态栏都显示「办公室」入口，切换会话/工作区后依然可用；`engines.orca` 最低 `>=1.4.248`，`capabilities` 仍为 `[]`。
+
+单击入口时，worker 命令解析已安装插件键（`xunserver.bot-office` / `local.bot-office`），调用本机 Orca CLI `orca plugin open <key> --panel office` 直达右侧栏并选中「Bot 办公室」。CLI 调用沿用 Windows 内置 CLI 解析与环境清洗，单次点击设 8 秒总预算、重复点击合流、失败给出明确脱敏提示与手动打开右侧栏机器人图标的兜底指引。Windows 桌面 1.4.308 实测：右栏显示其他面板（如主页）时单击底部「办公室」，右栏切换展开并选中「Bot 办公室」、显示实时数据，插件日志记录 `open-office ok`。
+
+独立常驻大画面（本地页面/浏览器标签）经核实 Orca 内置浏览器标签按工作区隔离，无法跨工作区常驻；主人已决定本期只做状态栏入口 + 右侧栏，独立视图等 Orca 支持后另开迭代，详见 [docs/requirements-display.md](docs/requirements-display.md) 与 [docs/architecture-display.md](docs/architecture-display.md)。
+
 ## 数据来源与统计口径
 
 worker 进程并行调用 Orca CLI（优先 `ORCA_CLI_COMMAND` / `ORCA_CLI_BIN_DIR` / `~/.config/orca/cli/bin/orca` / PATH 中的 `orca`）。Windows 上若没有独立 CLI，会使用 Orca Desktop 安装目录内置的 `resources/orcad-template/out/cli/index.js`（以 `ELECTRON_RUN_AS_NODE=1` 运行，并清洗 `NODE_OPTIONS` 等子进程环境变量）。当宿主通过配对 Orca Server 连接（`bot list` 的 bot 带 `.server`）时，后续查询自动加 `--environment <server>` 跟随该环境；也可用 `ORCA_BOT_OFFICE_ENVIRONMENT` 显式指定：
@@ -93,20 +101,25 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 
 `shots/office-all-light.png`、`shots/office-all-dark.png`（1400 宽浅/深全景）与 `shots/office-narrow-light.png`、`shots/office-narrow-dark.png`（900 宽浅/深）由配对的 Windows Orca Desktop 通过 `orca plugin shot xunserver.bot-office --environment windows --panel office` 在最小化窗口下生成（2026-12-15，候选提交 `1e89243`，`themeApplied: true`、`settled: true`、`errors: []`）。`orca plugin shot` 的 HTML 面板不支持 `--height`，900 宽实图实际高度为 1292 CSS px（纵向可滚动覆盖末排）。`shots/bot-office-*.png` 为早期实现（`193ab2d`）的历史预览，仅作参考。
 
-## 验证结果（候选 main `1e89243`）
+本期状态栏入口候选 `a7a24ec` 的实机证据：`shots/c42-panel-{all,narrow}-{light,dark}.png`（面板四图）、`shots/c42-statusbar-{light,dark}.png`（底部状态栏浅/深条带）。
 
-环境：Linux 开发宿主 headless `orca serve`（`orca 1.4.301`，Node `v24.21.0`）+ 配对的 Windows Orca Desktop（`--environment windows`，已安装插件 `xunserver.bot-office` 跟随 main 分支）。执行时间 2026-12-15。
+## 验证结果（候选 main `a7a24ec`）
+
+环境：Linux 开发宿主 headless `orca serve`（`orca 1.4.301`，Node `v24.21.0`）+ 配对的 Windows Orca Desktop（`--environment windows`，1.4.308；插件 `xunserver.bot-office` 运行于 main 候选 `a7a24ec`）。执行时间 2026-12-16。
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`execution: trusted-worker` |
+| 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`execution: trusted-worker`、`capabilities: []`；grants 含面板、命令 `openOffice`、状态栏项 `office` |
 | 插件检查 | `orca plugin check . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []` |
 | 官方插件测试 | `orca plugin test . --json` | Linux 宿主退出 1：缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（非插件断言失败），需补齐资源的宿主复测 |
-| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；73 / 73 通过（`office-data.test.ts` 50 项 + `panel.test.ts` 23 项），0 失败 |
-| 数据层只读冒烟 | Linux 实时 `collectSnapshot` | 通过：`source: live`、`notes: []`，5 间经理室、3 名在途 worker、`unattributed: 0` |
-| Windows 实机加载 | `orca plugin install xunserver/orca-bot-office@main --environment windows`（owner 已安装运行），`orca plugin open ... --panel office` | 通过：approval kept，面板打开并显示「实时数据」、总经理 1、项目经理 5、worker 3；本项目 worker 正确归属各经理房间，总经理办公室无本项目 worker |
-| Windows 实机截图 | `orca plugin shot xunserver.bot-office --environment windows --panel office --theme {light,dark} --width 1400/900`（最小化窗口） | 4 张通过：`themeApplied: true`、`settled: true`、`errors: []`，存于 `shots/office-*.png`；1400 宽含总经理室 + 5 间经理室（xui、xunserver、研发平台、像素办公室、yui），900 宽可纵向浏览，双主题文字无截断 |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；102 / 102 通过（`office-data.test.ts` 50 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 23），0 失败 |
+| Windows 更新与审批 | `orca plugin install xunserver/orca-bot-office@main --environment windows --approve <主人确认的指纹>` | 主人批准新增命令/状态栏项后更新成功：`status: running`、`commands: [openOffice]`、`statusBarItems: [office]`、提交 `a7a24ec` |
+| 状态栏入口显示 | `orca plugin shot xunserver.bot-office --environment windows --status-bar --theme {light,dark}`（最小化窗口） | 通过：2560×24 状态栏条带在右端显示机器人图标 +「办公室」；`shots/c42-statusbar-{light,dark}.png` |
+| 实际鼠标单击直达 | Windows 真实单击状态栏「办公室」（右栏原显示「主页」其他面板） | 通过：插件日志 `open-office ok`，整窗截图显示右侧栏切换为「Bot 办公室」并加载实时数据（总经理 1、项目经理 5、worker 5）；重复单击仍保持选中 |
+| 面板四图 | `orca plugin shot xunserver.bot-office --environment windows --panel office --theme {light,dark} --width 1400/900`（最小化窗口） | 4 张通过：`themeApplied: true`、`settled: true`、`errors: []`，存于 `shots/c42-panel-*.png`；1400 宽含总经理室 + 5 间经理室（xui、xunserver、研发平台、像素办公室、yui），双主题文字无截断 |
 | Windows 配对远端数据 | 自动加 `--environment 10.0.0.42` 查询全部 CLI | 通过：bot/project/agent/worktree/worker-list/chat 数据一致，面板为实时数据无 partial 误报 |
+| 评审与复验 | 需求验收、UI 与交付、代码与回归、独立测试；D3 修复 #10 后原会话复验 | 第 #10 问题单的 6 类修复全部复验通过（超时预算、状态过滤、错误分类/回退、日志脱敏、环境隔离、测试补充）；本地 102/102、validate/check 通过 |
+| 待补实机项 | C1/C2/C3/C13 余项（悬停 tooltip、第二窗口、切换会话/工作区、右栏收起状态点击、办公室已选中重复点击已部分验证、900×720 实际滚动、A/B 全量回归） | 已记录待补；不将未验证项记为通过 |
 
 主题口径：浅色主题切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。
 
@@ -124,7 +137,9 @@ src/
   office-data.mjs          数据归一化、直接归属、去重统计、示例数据
   office-data.test.ts      50 项数据层测试
   panel.test.ts            23 项面板与布局测试
+  orca-ui-cli.mjs          状态栏 openOffice 命令：插件键解析、CLI 直达面板、超时/失败提示/脱敏
+  orca-ui-cli.test.ts      29 项状态栏入口测试
 assets/                    Ark Pixel 字体子集与 OFL 许可证
 scripts/preview-shot.mjs   无头 Chromium 预览截图脚本（开发自检）
-shots/                     验收实图（office-*.png）与历史预览（bot-office-*.png）
+shots/                     验收实图（office-*.png、c42-*.png）与历史预览（bot-office-*.png）
 ```
