@@ -132,14 +132,14 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 - 同机成对 21 轮 auto（首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI）：相对基线 `564937a`，M1 P50/P95 为 `0.798/0.822`（1563.30/1675.48 对 1959.72/2037.49 ms），M2 P50/P95 为 `0.803/0.821`（1596.80/1702.80 对 1989.50/2073.70 ms），约提升 1.25x，**未达到 5 倍验收**。
 - 未达 5 倍的主因是 `worker-list` 6 页串行分页固定链；公开 CLI 暂无合规批量只读接口，缺口与契约建议见 [docs/perf/host-batch-gap.md](docs/perf/host-batch-gap.md)（Issue #11）。另有 Node CPU/分钟与 RSS 尾部分位、首帧绘制峰值等资源门禁风险，详见集成报告。
 
-## 当前候选验证记录（P4 修复，`fix/perf-r1` → `main`）
+## 当前候选验证记录（`main` `fab5558`，P4-R2）
 
-日期：2026-12-16。候选基于 `53ec388`，修复提交 `af7c962`（失败测试）、`951fe98`（F1/F7）、`a415ffa`（F3/F4）、`631cb41`（F2/T-03）、`ce6d66e`（F5/F6），以及基准脚本/文档提交。完整说明见 [docs/perf/p4-fix-report.md](docs/perf/p4-fix-report.md)。
+日期：2026-12-16。当前候选为 `main` `fab5558`（合并 `fix/perf-r2`，基于 `36bbe77` 的 P4-R1；P4-R2 提交 `af20edd`（失败测试）、`4bd13ea`（F4 残留）、`12ef4cb`（bfcache 恢复）、`c0dfb37`（文档/夹具脱敏）、`f3bddee`（报告与数据），本次仅更新交付文档）。完整说明见 [docs/perf/p4-fix-report.md](docs/perf/p4-fix-report.md)（第 0–5 节为 P4-R1 历史记录，第 6 节为 P4-R2 最终记录）。
 
-- 本地等价测试 `133/133` 通过（`office-data.test.ts` 68 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 36）；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs` 退出 1（环境资源阻塞，非断言失败）。
-- 同机成对 21 轮 auto（首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI、峰值并发 4）：相对基线 `564937a`，M1 P50/P95 `2769.52/3255.17 → 1614.87/3055.13 ms`（比值 `0.583/0.939`），M2 P50/P95 `2801.90/3295.40 → 1647.00/3098.10 ms`（比值 `0.588/0.940`），无性能回归；**5 倍目标仍未达**，仍依赖宿主批量只读接口（Issue #11）。
-- 修复覆盖：F1 环境/合流键一致、F2 面板 AbortSignal 接线（刷新/切模式/超时/卸载取消宿主与 worker 请求）、F3 多层 detached 后代回收、F4 采集异常路径 abort/队列清理、F5 DPR 变化自动监听失效、F6 rAF 异常续帧、F7 日志/文档脱敏与基准脚本非法样本拦截、T-03 示例失败语义；P2/P3 报告计数、像素差异位置与脱敏表述已更正。
-- **待验项（不记为通过）**：当前候选的 Windows 配对桌面真实刷新/录屏/状态栏物理点击与四张实机图需重测（上文 `a7a24ec` 为历史证据）；真实高 DPR/GPU 合成、10 分钟稳态进程树 CPU/分钟与峰值内存、官方 `orca plugin test` 完整资源宿主复测；本轮观察到按分钟折算 Node CPU 约 1.17x、RSS P95 1.184x，资源门禁风险未闭合。
+- 本地等价测试 `135/135` 通过（`office-data.test.ts` 69 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 37），0 失败/0 跳过；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs` 退出 1（环境资源阻塞，非断言失败）。
+- 同机成对 21 轮 auto sanity（P4-R2，基线 `564937a`：首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI、峰值并发 4）：M1 P50/P95 `1956.00/2055.14 → 1870.40/2065.84 ms`（比值 `0.956/1.005`），M2 P50/P95 `1983.10/2090.50 → 1902.30/2095.20 ms`（比值 `0.959/1.002`），无退化迹象；数据与对比见 `docs/perf/p4r2-base-564937a-*`、`docs/perf/p4r2-fix-*`、`docs/perf/p4r2-compare.txt`。P4-R1 同机成对基准（`0.583/0.939`、`0.588/0.940`）为历史记录。**5 倍目标仍未达**，仍依赖宿主批量只读接口（Issue #11）。
+- 修复覆盖：P4-R1 的 F1–F7、T-03 与低风险基准脚本拦截；P4-R2 的 F4 内部 Promise 创建即挂接拒绝兜底、bfcache/可见性恢复轮询重启、历史文档与测试夹具脱敏及全仓扫描无残留。
+- **待验项（不记为通过）**：当前候选的 Windows 配对桌面真实刷新/录屏/状态栏物理点击与四张实机图需重测（上文 `a7a24ec` 为历史证据）；真实高 DPR/GPU 合成、10 分钟稳态进程树 CPU/分钟与峰值内存仍需实测（P4-R2 sanity 中 Node CPU/RSS 波动较大，折算分钟 CPU 偏高，资源门禁风险未闭合）；官方 `orca plugin test` 需完整资源宿主复测；F2 面板取消信号在桌面宿主的真实透传需实机复验。
 
 ## 目录结构
 
@@ -148,7 +148,7 @@ orca-plugin.json           清单（trusted-worker，面板 office，entry src/p
 docs/requirements.md       已确认需求与验收条件
 docs/architecture.md       架构、直接归属契约、任务与验收映射
 docs/architecture-perf.md  性能基线、优化方案与验收计划
-docs/perf/                 采样数据（原始 JSONL 脱敏；汇总/报告用相对路径或占位符）、探针/统计脚本、宿主能力证据与 P1-P4 报告
+docs/perf/                 采样数据（原始 JSONL 脱敏；汇总/报告用相对路径或占位符）、探针/统计脚本、宿主能力证据与 P1-P4（含 P4-R2）报告
 scripts/perf/              panel-bench.mjs、visual-parity.mjs 性能与视觉对照脚本
 src/
   panel.html / panel.css / panel.js   面板外壳、控件、主题、轮询、状态与降级逻辑
@@ -156,8 +156,8 @@ src/
   worker.mjs               worker 入口，注册 office.snapshot 请求
   collector.mjs            按契约采集当前宿主数据
   office-data.mjs          数据归一化、直接归属、去重统计、示例数据
-  office-data.test.ts      63 项数据层与采集契约测试
-  panel.test.ts            31 项面板刷新、布局与场景缓存测试
+  office-data.test.ts      69 项数据层与采集契约测试
+  panel.test.ts            37 项面板刷新、布局与场景缓存测试
   orca-ui-cli.mjs          状态栏 openOffice 命令：插件键解析、CLI 直达面板、超时/失败提示/脱敏
   orca-ui-cli.test.ts      29 项状态栏入口测试
 assets/                    Ark Pixel 字体子集与 OFL 许可证
