@@ -3,6 +3,7 @@
 以像素动画风格展示 Orca 当前 bot 组织架构的 Orca 插件：总经理在独立办公室，每个项目经理 bot 各有一间带项目招牌与经理名牌的项目办公室，办公室内的像素小人物代表该项目的 worker。数据来自当前 Orca 宿主的实时状态。
 
 需求与已确认口径见 [docs/requirements.md](docs/requirements.md)，架构、直接归属契约、任务与验收映射见 [docs/architecture.md](docs/architecture.md)。
+本轮性能规划、实测基线与 5 倍验收口径见 [docs/architecture-perf.md](docs/architecture-perf.md)。
 
 ## 画面与交互
 
@@ -129,6 +130,8 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 orca-plugin.json           清单（trusted-worker，面板 office，entry src/panel.html）
 docs/requirements.md       已确认需求与验收条件
 docs/architecture.md       架构、直接归属契约、任务与验收映射
+docs/architecture-perf.md  性能基线、优化方案与验收计划
+docs/perf/                 脱敏采样数据、探针与统计脚本
 src/
   panel.html / panel.css / panel.js   面板外壳、控件、主题、轮询、状态与降级逻辑
   scene-shared.js / scene-parts.js / scene-chars.js / scene-layout.js / scene-draw.js / scene.js  像素场景绘制与布局
