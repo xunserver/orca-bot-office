@@ -3424,3 +3424,96 @@ test('worker failure log keeps error category and sanitized message without stac
   assert.equal(logs[0].includes('worker.mjs:1:1'), false, 'log must not include stack frames')
   assert.equal(logs[0].includes('/home/xun/secret'), false, 'log must not include stack paths')
 })
+
+test('collectSnapshot attaches internal rejection handling immediately while a slow source is pending', async () => {
+  const scenarios = [
+    {
+      name: 'worker promise rejects early',
+      worker: new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('worker getter boom')
+          }
+        }
+      )
+    },
+    {
+      name: 'showsPromise rejects early',
+      worker: new Proxy(
+        {},
+        {
+          get(_target, prop) {
+            if (prop === 'dispatchId' || prop === 'taskId') return 'dispatch-slow'
+            if (prop === 'then') return undefined
+            if (['workerState', 'state', 'projection', 'resource'].includes(String(prop))) {
+              throw new Error('worker getter late boom')
+            }
+            return undefined
+          }
+        }
+      )
+    }
+  ]
+  for (const scenario of scenarios) {
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const run = (args) => {
+        const effective = args[0] === '--environment' ? args.slice(2) : args
+        const key = effective.join(' ')
+        if (key === 'orchestration worker-list --full --json') {
+          return Promise.resolve({
+            workers: [scenario.worker],
+            scope: { source: 'all' },
+            page: { total: 1, hasMore: false, nextCursor: null }
+          })
+        }
+        if (key === 'bot list --json') {
+          return new Promise((resolve) => setTimeout(() => resolve({ bots: [] }), 250))
+        }
+        if (key === 'project list --json') return Promise.resolve({ projects: [] })
+        if (key === 'agent list --json') {
+          return Promise.resolve({
+            agents: [],
+            truncated: false,
+            hostScope: { hostIds: ['local'], omittedHostIds: [] }
+          })
+        }
+        if (key === 'worktree ps --json') {
+          return Promise.resolve({
+            worktrees: [],
+            truncated: false,
+            totalCount: 0,
+            hostScope: { hostIds: ['local'], omittedHostIds: [] }
+          })
+        }
+        if (effective[0] === 'bot' && effective[1] === 'chats') return Promise.resolve({ chats: [] })
+        return Promise.resolve({})
+      }
+      let error = null
+      try {
+        await collectSnapshot({
+          mode: 'auto',
+          environment: `env-slow-${scenario.name.replace(/\s+/g, '-')}`,
+          concurrency: 4,
+          budgetMs: 5000,
+          now: () => 1,
+          run
+        })
+      } catch (caught) {
+        error = caught
+      }
+      assert.ok(error && /worker getter/.test(error.message), `${scenario.name}: ${error}`)
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      assert.equal(
+        unhandled.length,
+        0,
+        `${scenario.name}: internal rejections must be handled immediately, got ${unhandled.map(String).join('; ')}`
+      )
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  }
+})

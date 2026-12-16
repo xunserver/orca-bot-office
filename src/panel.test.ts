@@ -915,8 +915,8 @@ function createPanelHarness(options = {}) {
       dom.document.hidden = Boolean(hidden)
       dom.document.dispatch('visibilitychange')
     },
-    dispatchWindow(type) {
-      for (const handler of [...(windowListeners[type] || [])]) handler({ type })
+    dispatchWindow(type, event = {}) {
+      for (const handler of [...(windowListeners[type] || [])]) handler({ type, ...event })
     },
     advance: (ms) => clock.advance(ms),
     skip: (ms) => clock.skip(ms),
@@ -2659,4 +2659,48 @@ test('sample failure after live success keeps sample identity and never reports 
   assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
   assert.equal(h.elements['stale-notice'].classList.contains('hidden'), true)
   assert.match(h.elements['error-notice'].textContent, /示例源错误快照/)
+})
+
+test('bfcache pageshow and visibility restore resume polling without duplicates', async () => {
+  const h = createPanelHarness()
+  const gap = h.api.constants.AUTO_POLL_GAP_MS
+  await h.respond(0, makeSnapshot({ projects: [project(0, '缓存恢复项目')] }))
+  assert.equal(h.requests.length, 1)
+  h.dispatchWindow('pageshow', { persisted: false })
+  assert.equal(h.requests.length, 1, 'non-persisted pageshow must not request')
+
+  await h.advance(1000)
+  h.dispatchWindow('pagehide')
+  await h.advance(gap + 1000)
+  assert.equal(h.requests.length, 1, 'pagehide clears the polling timer')
+
+  h.dispatchWindow('pageshow', { persisted: true })
+  assert.equal(h.requests.length, 2, 'bfcache restore requests immediately')
+  const restored = h.requests[1]
+  assert.ok(restored.options && restored.options.signal && typeof restored.options.signal.aborted === 'boolean')
+  h.setVisibility(false)
+  assert.equal(h.requests.length, 2, 'visibility restore must not duplicate the pageshow request')
+  await h.respond(1, makeSnapshot({ projects: [project(0, '恢复后项目')] }))
+  assert.equal(h.scene.getSnapshot().projects[0].name, '恢复后项目')
+  await h.advance(gap - 1)
+  assert.equal(h.requests.length, 2)
+  await h.advance(1)
+  assert.equal(h.requests.length, 3, 'polling resumes on the normal 4s cadence after restore')
+  await h.respond(2, makeSnapshot({ projects: [project(0, '恢复轮询项目')] }))
+
+  const hidden = createPanelHarness()
+  await hidden.respond(0, makeSnapshot({ projects: [project(0, '隐藏恢复项目')] }))
+  await hidden.advance(1000)
+  hidden.setVisibility(true)
+  hidden.dispatchWindow('pagehide')
+  hidden.dispatchWindow('pageshow', { persisted: true })
+  assert.equal(hidden.requests.length, 1, 'hidden bfcache restore must wait for visibility')
+  hidden.setVisibility(false)
+  assert.equal(hidden.requests.length, 2, 'visible after hidden bfcache restore requests once')
+  hidden.setVisibility(false)
+  assert.equal(hidden.requests.length, 2, 'repeated visible event must not duplicate active request')
+  await hidden.respond(1, makeSnapshot({ projects: [project(0, '隐藏恢复后项目')] }))
+  assert.equal(hidden.scene.getSnapshot().projects[0].name, '隐藏恢复后项目')
+  await hidden.advance(gap)
+  assert.equal(hidden.requests.length, 3, 'polling resumes after hidden bfcache restore')
 })
