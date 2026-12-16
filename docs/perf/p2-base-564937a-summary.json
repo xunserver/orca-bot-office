@@ -1,0 +1,129 @@
+{
+  "root": "/tmp/orca-bot-office-base-564937a",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p2-base-564937a",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 2018.1,
+        "p95": 2202.1,
+        "max": 3096.7
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 3208.5,
+        "p95": 3208.5,
+        "max": 3208.5
+      },
+      "drawMs": {
+        "n": 1226,
+        "p50": 1.7,
+        "p95": 2.2,
+        "max": 8.7
+      },
+      "frameDeltaMs": {
+        "n": 1225,
+        "p50": 100,
+        "p95": 100.1,
+        "max": 101.5
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 5996.7,
+        "p95": 6181.4,
+        "max": 7077.5
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 1990.91,
+          "p95": 2172.87,
+          "max": 3052.88
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 49.55,
+          "p95": 100.14,
+          "max": 100.85
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 164.46,
+          "p95": 205.46,
+          "max": 214.59
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p2-base-564937a-auto.jsonl"
+    },
+    {
+      "label": "p2-base-564937a",
+      "mode": "open",
+      "rounds": 21,
+      "browserRows": 21,
+      "liveRows": 21,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "firstOpenMs": {
+        "n": 21,
+        "p50": 2045.4,
+        "p95": 2823.2,
+        "max": 2943.4
+      },
+      "navigationMs": {
+        "n": 21,
+        "p50": 2114.4,
+        "p95": 2861.2,
+        "max": 2963.5
+      },
+      "drawMs": {
+        "n": 55,
+        "p50": 2.2,
+        "p95": 6.3,
+        "max": 7
+      },
+      "frameDeltaMs": {
+        "n": 34,
+        "p50": 10.9,
+        "p95": 20.5,
+        "max": 23.8
+      },
+      "requestIntervalMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "resources": null,
+      "file": "docs/perf/p2-base-564937a-open.jsonl"
+    }
+  ]
+}

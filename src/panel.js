@@ -37,11 +37,43 @@
     lastLiveSuccessAt: null,
     requestSeq: 0,
     activeRequest: null,
-    pollTimer: null
+    pollTimer: null,
+    pollDueAt: null
+  }
+
+  const domCache = {
+    summarySig: null,
+    notesText: null,
+    loadingHidden: null,
+    loadingText: null,
+    refreshDisabled: null,
+    refreshText: null,
+    autoPressed: null,
+    autoText: null,
+    samplePressed: null,
+    sampleText: null,
+    noticesHidden: null
   }
 
   function isObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  }
+
+  function setTextIfChanged(el, value) {
+    if (!el) return
+    const next = String(value)
+    if (el.textContent !== next) el.textContent = next
+  }
+
+  function setAttrIfChanged(el, name, value) {
+    if (!el) return
+    const next = String(value)
+    if (el.getAttribute(name) !== next) el.setAttribute(name, next)
+  }
+
+  function setHiddenIfChanged(el, hidden) {
+    if (!el) return
+    if (el.classList.contains('hidden') !== hidden) el.classList.toggle('hidden', hidden)
   }
 
   function makeErrorSnapshot(message, mode, notes) {
@@ -211,11 +243,32 @@
   function renderSummary() {
     const snapshot = state.snapshot
     if (!snapshot) {
+      const sig = `loading|${state.mode}`
+      if (domCache.summarySig === sig) return
+      domCache.summarySig = sig
       summaryEl.replaceChildren(summaryLoading())
       return
     }
     const totals = computeTotals(snapshot)
     const gmPresent = Boolean(snapshot.generalManager)
+    const sig = [
+      snapshot.source,
+      gmPresent ? 1 : 0,
+      totals.projects,
+      totals.managers,
+      totals.workers,
+      totals.working,
+      totals.blocked,
+      totals.waiting,
+      totals.idle,
+      totals.done,
+      totals.unknown,
+      totals.helpers,
+      totals.extras,
+      totals.unattributed
+    ].join('|')
+    if (domCache.summarySig === sig) return
+    domCache.summarySig = sig
     const nodes = [
       chip('总经理', gmPresent ? 1 : '缺少', gmPresent ? '' : 'warn'),
       chip('项目经理', totals.projects),
@@ -257,44 +310,36 @@
     return { label: '来源未知', tone: 'warn' }
   }
 
-  function renderUpdated() {
+  function updatedText() {
     const snapshot = state.snapshot
     if (!snapshot) {
-      if (state.loading && state.mode === 'sample') {
-        updatedEl.textContent = '正在读取示例数据…'
-      } else {
-        updatedEl.textContent = state.loading ? '正在连接 Orca…' : '尚无实时成功'
-      }
-      return
+      if (state.loading && state.mode === 'sample') return '正在读取示例数据…'
+      return state.loading ? '正在连接 Orca…' : '尚无实时成功'
     }
     const source = snapshot.source
-    if (source === 'sample') {
-      updatedEl.textContent = '示例数据 · 未使用实时状态'
-      return
-    }
+    if (source === 'sample') return '示例数据 · 未使用实时状态'
     if (state.stale || source === 'error') {
-      updatedEl.textContent = state.lastLiveSuccessAt
+      return state.lastLiveSuccessAt
         ? `上次实时成功 ${formatTime(state.lastLiveSuccessAt)}`
         : '尚无实时成功'
-      return
     }
     if (source === 'partial') {
-      updatedEl.textContent = state.lastLiveSuccessAt
+      return state.lastLiveSuccessAt
         ? `部分实时 · 上次完整实时 ${formatTime(state.lastLiveSuccessAt)}`
         : '部分实时 · 尚无完整实时成功'
-      return
     }
-    if (state.lastLiveSuccessAt) {
-      updatedEl.textContent = `更新于 ${formatTime(state.lastLiveSuccessAt)}`
-    } else {
-      updatedEl.textContent = '实时数据已更新'
-    }
+    if (state.lastLiveSuccessAt) return `更新于 ${formatTime(state.lastLiveSuccessAt)}`
+    return '实时数据已更新'
+  }
+
+  function renderUpdated() {
+    setTextIfChanged(updatedEl, updatedText())
   }
 
   function toggleNotice(el, visible, text) {
     if (!el) return false
-    el.classList.toggle('hidden', !visible)
-    if (visible && text !== undefined) el.textContent = text
+    setHiddenIfChanged(el, !visible)
+    if (visible && text !== undefined) setTextIfChanged(el, text)
     return visible
   }
 
@@ -335,7 +380,10 @@
         ? `部分实时：${partialNotes.join('；')}`
         : '部分实时：部分数据源不可用，仅展示已确认信息'
     )
-    if (noticesEl) noticesEl.classList.toggle('hidden', !(sampleOn || staleOn || errorOn || partialOn))
+    if (noticesEl && domCache.noticesHidden !== !(sampleOn || staleOn || errorOn || partialOn)) {
+      domCache.noticesHidden = !(sampleOn || staleOn || errorOn || partialOn)
+      noticesEl.classList.toggle('hidden', domCache.noticesHidden)
+    }
   }
 
   function collectNotes() {
@@ -374,27 +422,64 @@
   function renderChrome() {
     const snapshot = state.snapshot
     const info = sourceInfo()
-    badgeEl.textContent = info.label
-    badgeEl.dataset.tone = info.tone
+    setTextIfChanged(badgeEl, info.label)
+    if (badgeEl.dataset.tone !== info.tone) badgeEl.dataset.tone = info.tone
     const tooltipNotes = snapshot && Array.isArray(snapshot.notes) ? snapshot.notes.join('；') : ''
-    badgeEl.title = tooltipNotes || info.label
+    const title = tooltipNotes || info.label
+    if (badgeEl.title !== title) badgeEl.title = title
     renderUpdated()
     renderSummary()
     renderNotices()
-    if (notesEl) notesEl.textContent = collectNotes().join(' · ')
-    if (loadingEl) {
-      loadingEl.classList.toggle('hidden', !state.loading)
-      if (state.loading) {
-        loadingEl.textContent =
-          state.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
+    if (notesEl) {
+      const notesText = collectNotes().join(' · ')
+      if (domCache.notesText !== notesText) {
+        domCache.notesText = notesText
+        notesEl.textContent = notesText
       }
     }
-    refreshBtn.disabled = state.loading
-    refreshBtn.textContent = state.loading ? '刷新中…' : '刷新'
-    autoBtn.setAttribute('aria-pressed', String(state.auto))
-    autoBtn.textContent = state.auto ? '自动刷新 · 开' : '自动刷新 · 关'
-    sampleBtn.setAttribute('aria-pressed', String(state.mode === 'sample'))
-    sampleBtn.textContent = state.mode === 'sample' ? '示例数据 · 开' : '示例数据'
+    if (loadingEl) {
+      const loadingHidden = !state.loading
+      if (domCache.loadingHidden !== loadingHidden) {
+        domCache.loadingHidden = loadingHidden
+        loadingEl.classList.toggle('hidden', loadingHidden)
+      }
+      if (state.loading) {
+        const text = state.mode === 'sample' ? '正在读取示例数据…' : '正在读取 Orca 实时状态…'
+        if (domCache.loadingText !== text) {
+          domCache.loadingText = text
+          loadingEl.textContent = text
+        }
+      }
+    }
+    if (domCache.refreshDisabled !== state.loading) {
+      domCache.refreshDisabled = state.loading
+      refreshBtn.disabled = state.loading
+    }
+    const refreshText = state.loading ? '刷新中…' : '刷新'
+    if (domCache.refreshText !== refreshText) {
+      domCache.refreshText = refreshText
+      refreshBtn.textContent = refreshText
+    }
+    const autoPressed = String(state.auto)
+    if (domCache.autoPressed !== autoPressed) {
+      domCache.autoPressed = autoPressed
+      autoBtn.setAttribute('aria-pressed', autoPressed)
+    }
+    const autoText = state.auto ? '自动刷新 · 开' : '自动刷新 · 关'
+    if (domCache.autoText !== autoText) {
+      domCache.autoText = autoText
+      autoBtn.textContent = autoText
+    }
+    const samplePressed = String(state.mode === 'sample')
+    if (domCache.samplePressed !== samplePressed) {
+      domCache.samplePressed = samplePressed
+      sampleBtn.setAttribute('aria-pressed', samplePressed)
+    }
+    const sampleText = state.mode === 'sample' ? '示例数据 · 开' : '示例数据'
+    if (domCache.sampleText !== sampleText) {
+      domCache.sampleText = sampleText
+      sampleBtn.textContent = sampleText
+    }
   }
 
   function loadingSceneSnapshot() {
@@ -431,20 +516,37 @@
   function clearPollTimer() {
     if (state.pollTimer) window.clearTimeout(state.pollTimer)
     state.pollTimer = null
+    state.pollDueAt = null
   }
 
   function schedulePoll(delay) {
     clearPollTimer()
     if (!state.auto || state.mode !== 'auto') return
+    state.pollDueAt = Date.now() + delay
     state.pollTimer = window.setTimeout(() => {
       state.pollTimer = null
-      if (!state.auto || state.mode !== 'auto') return
+      if (!state.auto || state.mode !== 'auto') {
+        state.pollDueAt = null
+        return
+      }
       if (state.activeRequest && !state.activeRequest.done) {
         schedulePoll(TIMEOUT_RETRY_MS)
         return
       }
+      state.pollDueAt = null
       requestSnapshot()
     }, delay)
+  }
+
+  function handleVisibilityChange() {
+    const doc = typeof document === 'undefined' ? null : document
+    if (doc && doc.visibilityState === 'hidden') return
+    if (!state.auto || state.mode !== 'auto') return
+    if (state.activeRequest && !state.activeRequest.done) return
+    if (state.pollDueAt === null) return
+    if (Date.now() < state.pollDueAt) return
+    clearPollTimer()
+    requestSnapshot()
   }
 
   function errorMessage(error) {
@@ -664,20 +766,33 @@
     })
   }
 
+  function refreshFonts() {
+    if (typeof scene.invalidateFonts === 'function') scene.invalidateFonts()
+    else scene.render()
+  }
+
   function init() {
     scene.setSnapshot(null)
     scene.start()
     initTheme()
     bindControls()
+    if (document && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
     renderChrome()
     requestSnapshot()
-    if (document.fonts && typeof document.fonts.load === 'function') {
-      Promise.all([
-        document.fonts.load('600 16px "Ark Pixel"'),
-        document.fonts.load('700 16px "Ark Pixel"')
-      ])
-        .then(() => scene.render())
-        .catch(() => undefined)
+    if (document && document.fonts) {
+      if (typeof document.fonts.addEventListener === 'function') {
+        document.fonts.addEventListener('loadingdone', refreshFonts)
+      }
+      if (typeof document.fonts.load === 'function') {
+        Promise.all([
+          document.fonts.load('600 16px "Ark Pixel"'),
+          document.fonts.load('700 16px "Ark Pixel"')
+        ])
+          .then(refreshFonts)
+          .catch(() => undefined)
+      }
     }
   }
 

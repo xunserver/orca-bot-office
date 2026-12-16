@@ -28,13 +28,36 @@
     }
   }
 
-  function createOfficeScene(canvas) {
+  function createOfficeScene(canvas, options) {
+    const opts = options || {}
     const ctx = canvas.getContext('2d')
+    const layerCache = typeof SH.createLayerCache === 'function' ? SH.createLayerCache(opts) : null
+    const hasRaf =
+      typeof global.requestAnimationFrame === 'function' &&
+      typeof global.cancelAnimationFrame === 'function'
     let snapshot = null
     let layout = null
     let theme = 'dark'
     let timer = null
     let observer = null
+    let rafId = null
+    let running = false
+    let hidden = false
+    let pendingImmediate = false
+    let lastDrawStamp = -Infinity
+    let draws = 0
+    let fontEpoch = 0
+    let visibilityAttached = false
+    let unloadAttached = false
+
+    function getDoc() {
+      return global.document || null
+    }
+
+    function isDocumentHidden() {
+      const doc = getDoc()
+      return Boolean(doc && (doc.visibilityState === 'hidden' || doc.hidden === true))
+    }
 
     function resize() {
       const parent = canvas.parentElement
@@ -51,42 +74,207 @@
       canvas.style.aspectRatio = `${SH.W} / ${logicalH}`
     }
 
-    function render() {
+    function drawNow() {
       if (!snapshot || !layout) return
       const t = performance.now() / 1000
-      SH.drawScene(ctx, canvas, layout, snapshot, theme, t)
+      draws += 1
+      SH.drawScene(ctx, canvas, layout, snapshot, theme, t, {
+        cache: layerCache,
+        fontEpoch
+      })
+    }
+
+    function requestDraw(force) {
+      if (!running) {
+        drawNow()
+        return
+      }
+      if (hidden) {
+        if (force) pendingImmediate = true
+        return
+      }
+      if (!hasRaf) {
+        drawNow()
+        return
+      }
+      if (force) pendingImmediate = true
+      if (rafId === null) rafId = global.requestAnimationFrame(onFrame)
+    }
+
+    function onFrame(ts) {
+      rafId = null
+      if (!running || hidden) return
+      const now = typeof ts === 'number' ? ts : performance.now()
+      const elapsed = now - lastDrawStamp
+      if (pendingImmediate || lastDrawStamp === -Infinity || elapsed >= SH.FRAME_INTERVAL_MS - 1) {
+        pendingImmediate = false
+        lastDrawStamp = now
+        drawNow()
+      }
+      if (running && !hidden) rafId = global.requestAnimationFrame(onFrame)
+    }
+
+    function onFallbackTick() {
+      if (!running || hidden) return
+      drawNow()
+    }
+
+    function startFallbackLoop(immediate) {
+      if (timer !== null) global.clearInterval(timer)
+      timer = global.setInterval(onFallbackTick, SH.FRAME_INTERVAL_MS)
+      if (immediate) drawNow()
+    }
+
+    function stopLoops() {
+      if (timer !== null) {
+        global.clearInterval(timer)
+        timer = null
+      }
+      if (rafId !== null) {
+        global.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
+
+    function onVisibilityChange() {
+      const nextHidden = isDocumentHidden()
+      if (nextHidden === hidden) return
+      hidden = nextHidden
+      if (hidden) {
+        pendingImmediate = false
+        stopLoops()
+        return
+      }
+      if (!running) return
+      if (hasRaf) {
+        pendingImmediate = true
+        lastDrawStamp = -Infinity
+        if (rafId === null) rafId = global.requestAnimationFrame(onFrame)
+      } else {
+        stopLoops()
+        startFallbackLoop(true)
+      }
+    }
+
+    function onUnload() {
+      releaseCaches()
+    }
+
+    function attachListeners() {
+      const doc = getDoc()
+      if (!visibilityAttached && doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', onVisibilityChange)
+        visibilityAttached = true
+      }
+      if (!unloadAttached && typeof global.addEventListener === 'function') {
+        global.addEventListener('pagehide', onUnload)
+        global.addEventListener('beforeunload', onUnload)
+        unloadAttached = true
+      }
+    }
+
+    function detachListeners() {
+      const doc = getDoc()
+      if (visibilityAttached && doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (unloadAttached && typeof global.removeEventListener === 'function') {
+        global.removeEventListener('pagehide', onUnload)
+        global.removeEventListener('beforeunload', onUnload)
+      }
+      visibilityAttached = false
+      unloadAttached = false
+    }
+
+    function releaseCaches() {
+      if (layerCache) layerCache.releaseAll()
     }
 
     function setSnapshot(next) {
       snapshot = normalizeSnapshot(next)
       layout = SH.computeLayout(snapshot)
       resize()
-      render()
+      requestDraw(true)
     }
 
     function setTheme(next) {
       theme = next === 'light' ? 'light' : 'dark'
-      render()
+      requestDraw(true)
+    }
+
+    function render() {
+      requestDraw(true)
     }
 
     function start() {
-      if (timer) return
-      timer = global.setInterval(render, 100)
+      if (running) return
+      running = true
+      hidden = isDocumentHidden()
+      attachListeners()
       if (typeof ResizeObserver === 'function' && canvas.parentElement) {
         observer = new ResizeObserver(() => {
           resize()
-          render()
+          requestDraw(true)
         })
         observer.observe(canvas.parentElement)
       }
-      render()
+      if (hidden) return
+      if (hasRaf) {
+        pendingImmediate = true
+        if (rafId === null) rafId = global.requestAnimationFrame(onFrame)
+      } else {
+        startFallbackLoop(true)
+      }
     }
 
     function stop() {
-      if (timer) global.clearInterval(timer)
-      timer = null
+      running = false
+      hidden = false
+      pendingImmediate = false
+      stopLoops()
       if (observer) observer.disconnect()
       observer = null
+      detachListeners()
+      releaseCaches()
+    }
+
+    function invalidateFonts() {
+      fontEpoch += 1
+      if (SH.parts && typeof SH.parts.clearMeasureCache === 'function') {
+        SH.parts.clearMeasureCache()
+      }
+      releaseCaches()
+      requestDraw(true)
+    }
+
+    function getRenderStats() {
+      const cacheStats = layerCache
+        ? layerCache.getStats()
+        : {
+            enabled: false,
+            budgetBytes: 0,
+            bytes: 0,
+            layers: 0,
+            hits: 0,
+            misses: 0,
+            builds: 0,
+            blits: 0,
+            fallbacks: 0,
+            overBudget: 0,
+            evictions: 0,
+            invalidations: 0
+          }
+      return {
+        ...cacheStats,
+        draws,
+        hidden,
+        running,
+        raf: hasRaf,
+        fontEpoch,
+        measure: SH.parts && typeof SH.parts.getMeasureCacheStats === 'function'
+          ? SH.parts.getMeasureCacheStats()
+          : null
+      }
     }
 
     return {
@@ -96,6 +284,9 @@
       start,
       stop,
       render,
+      invalidateFonts,
+      releaseCaches,
+      getRenderStats,
       getLayout: () => layout,
       getSnapshot: () => snapshot
     }

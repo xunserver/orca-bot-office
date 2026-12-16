@@ -8,6 +8,8 @@
   const CORR_H = 20
   const ROOM_H = 150
   const MAX_VISIBLE_WORKERS = 10
+  const FRAME_INTERVAL_MS = 100
+  const RENDER_CACHE_BUDGET_BYTES = 16 * 1024 * 1024
 
   const FONT =
     '"Ark Pixel", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif'
@@ -187,6 +189,8 @@
     CORR_H,
     ROOM_H,
     MAX_VISIBLE_WORKERS,
+    FRAME_INTERVAL_MS,
+    RENDER_CACHE_BUDGET_BYTES,
     FONT,
     UNKNOWN_STATE,
     STATE_COLORS,

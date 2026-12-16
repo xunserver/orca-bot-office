@@ -4,15 +4,72 @@
   const SH = global.BotOffice
   const { FONT, SKIES, BOOK_COLORS, hash } = SH
 
-  function makePainter(ctx, canvas, theme) {
-    const s = canvas.width / SH.W
-    const P = (v) => Math.round(v * s)
+  const TEXT_LAYOUT_CACHE_LIMIT = 4096
+  const textLayoutCache = new Map()
+  let measureHits = 0
+  let measureMisses = 0
+
+  function clearMeasureCache() {
+    textLayoutCache.clear()
+    measureHits = 0
+    measureMisses = 0
+  }
+
+  function getMeasureCacheStats() {
+    return { size: textLayoutCache.size, hits: measureHits, misses: measureMisses }
+  }
+
+  function layoutText(ctx, s, fontEpoch, text, size, weight, maxWidth, minSize) {
+    const key = `${fontEpoch}|${s}|${weight}|${size}|${maxWidth}|${minSize}|${text}`
+    const cached = textLayoutCache.get(key)
+    if (cached) {
+      measureHits += 1
+      return cached
+    }
+    measureMisses += 1
+    const fontFor = (px) => `${weight} ${px}px ${FONT}`
+    let content = text
+    let px = Math.max(5, Math.round(size * s))
+    const minPx = Math.max(5, Math.round(minSize * s))
+    ctx.font = fontFor(px)
+    if (maxWidth > 0) {
+      const maxPx = maxWidth * s
+      while (px > minPx && ctx.measureText(content).width > maxPx) {
+        px -= 1
+        ctx.font = fontFor(px)
+      }
+      if (ctx.measureText(content).width > maxPx) {
+        const chars = [...content]
+        const build = (keep) => {
+          if (keep >= chars.length) return content
+          const head = Math.max(1, Math.ceil(keep * 0.55))
+          const tail = Math.max(0, keep - head - 1)
+          return `${chars.slice(0, head).join('')}…${tail > 0 ? chars.slice(-tail).join('') : ''}`
+        }
+        let keep = chars.length - 1
+        while (keep > 1 && ctx.measureText(build(keep)).width > maxPx) keep -= 1
+        content = build(keep)
+      }
+    }
+    const result = { content, px }
+    if (textLayoutCache.size >= TEXT_LAYOUT_CACHE_LIMIT) textLayoutCache.clear()
+    textLayoutCache.set(key, result)
+    return result
+  }
+
+  function makePainter(ctx, canvas, theme, view) {
+    const s = view && view.s !== undefined ? view.s : canvas.width / SH.W
+    const offsetX = view && view.ox ? view.ox : 0
+    const offsetY = view && view.oy ? view.oy : 0
+    const fontEpoch = view && view.fontEpoch !== undefined ? view.fontEpoch : 0
+    const PX = (v) => Math.round(v * s) - offsetX
+    const PY = (v) => Math.round(v * s) - offsetY
 
     function R(x, y, w, h, color) {
-      const x0 = P(x)
-      const y0 = P(y)
-      const x1 = P(x + w)
-      const y1 = P(y + h)
+      const x0 = PX(x)
+      const y0 = PY(y)
+      const x1 = PX(x + w)
+      const y1 = PY(y + h)
       if (x1 <= x0 || y1 <= y0) return
       ctx.fillStyle = color
       ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
@@ -29,48 +86,27 @@
       const minSize = o.minSize === undefined ? 4.5 : o.minSize
       const alpha = o.alpha === undefined ? 1 : o.alpha
       const rawContent = String(text)
-      let content = rawContent
-      let px = Math.max(5, Math.round(size * s))
-      const minPx = Math.max(5, Math.round(minSize * s))
-      ctx.font = `${weight} ${px}px ${FONT}`
-      if (maxWidth > 0) {
-        const maxPx = maxWidth * s
-        while (px > minPx && ctx.measureText(content).width > maxPx) {
-          px -= 1
-          ctx.font = `${weight} ${px}px ${FONT}`
-        }
-        if (ctx.measureText(content).width > maxPx) {
-          const chars = [...content]
-          const build = (keep) => {
-            if (keep >= chars.length) return content
-            const head = Math.max(1, Math.ceil(keep * 0.55))
-            const tail = Math.max(0, keep - head - 1)
-            return `${chars.slice(0, head).join('')}…${tail > 0 ? chars.slice(-tail).join('') : ''}`
-          }
-          let keep = chars.length - 1
-          while (keep > 1 && ctx.measureText(build(keep)).width > maxPx) keep -= 1
-          content = build(keep)
-        }
-      }
+      const layout = layoutText(ctx, s, fontEpoch, rawContent, size, weight, maxWidth, minSize)
       ctx.save()
       ctx.globalAlpha = alpha
       ctx.fillStyle = color
       ctx.textAlign = align
       ctx.textBaseline = baseline
-      ctx.fillText(content, P(x), P(y))
+      ctx.font = `${weight} ${layout.px}px ${FONT}`
+      ctx.fillText(layout.content, PX(x), PY(y))
       ctx.restore()
     }
 
     function clipRect(x, y, w, h, fn) {
       ctx.save()
       ctx.beginPath()
-      ctx.rect(P(x), P(y), P(x + w) - P(x), P(y + h) - P(y))
+      ctx.rect(PX(x), PY(y), PX(x + w) - PX(x), PY(y + h) - PY(y))
       ctx.clip()
       fn()
       ctx.restore()
     }
 
-    return { ctx, s, P, R, T, clipRect, theme }
+    return { ctx, s, P: PX, R, T, clipRect, theme }
   }
 
   function drawRoomShell(g, rect, opts) {
@@ -290,7 +326,7 @@
     R(x + 9, y + 6, 2, 2, '#9fb4d4')
   }
 
-  function drawClock(g, clock) {
+  function drawClockFace(g, clock) {
     const { R } = g
     const { cx, cy, r } = clock
     for (let dy = -r; dy <= r; dy += 1) {
@@ -310,6 +346,13 @@
     ]) {
       R(cx + dx, cy + dy, 1, 1, '#6d5a3e')
     }
+    R(cx, cy, 1, 1, '#d8ae65')
+  }
+
+  function drawClockHands(g, clock) {
+    const { R } = g
+    const { cx, cy, r } = clock
+    const ri = r - 1
     const now = new Date()
     const minutes = now.getMinutes() + now.getSeconds() / 60
     const hours = (now.getHours() % 12) + minutes / 60
@@ -322,7 +365,11 @@
     }
     hand((hours / 12) * Math.PI * 2, Math.max(1, r - 3), '#2b2b38')
     hand((minutes / 60) * Math.PI * 2, Math.max(2, r - 2), '#b5473f')
-    R(cx, cy, 1, 1, '#d8ae65')
+  }
+
+  function drawClock(g, clock) {
+    drawClockFace(g, clock)
+    drawClockHands(g, clock)
   }
 
   function drawDoor(g, rect, pal) {
@@ -535,7 +582,7 @@
     }
   }
 
-  function drawDeskPod(g, pod, seats, pal, t) {
+  function drawDeskPodBase(g, pod, seats, pal) {
     const { R } = g
     const { x, y, w } = pod
     R(x + 2, y + 14, w, 3, 'rgba(0, 0, 0, 0.28)')
@@ -558,6 +605,15 @@
       R(mx - 2, my - 1, 16, 11, 'rgba(120, 220, 255, 0.07)')
       R(mx - 1, my - 2, 14, 11, '#0d121b')
       R(mx, my - 1, 12, 8, '#0f1c2a')
+    }
+  }
+
+  function drawDeskPodScreens(g, pod, seats, pal, t) {
+    const { R } = g
+    const { y } = pod
+    for (const seat of seats) {
+      const mx = seat.x + 4
+      const my = y - 8
       drawCodeScreen(g, mx, my - 1, 12, 8, seat.index, t, pal.accent)
       R(mx + 5, y - 1, 2, 2, '#2a3242')
       R(seat.x - 5, y + 1, 12, 2, '#2b3242')
@@ -571,7 +627,12 @@
     }
   }
 
-  function drawManagerDesk(g, desk, pal, label, t) {
+  function drawDeskPod(g, pod, seats, pal, t) {
+    drawDeskPodBase(g, pod, seats, pal)
+    drawDeskPodScreens(g, pod, seats, pal, t)
+  }
+
+  function drawManagerDeskBase(g, desk, pal, label) {
     const { R, T } = g
     const { x, y, w } = desk
     R(x + 2, y + 14, w, 3, 'rgba(0, 0, 0, 0.28)')
@@ -594,20 +655,12 @@
     R(mx - 1, my - 2, 20, 14, '#0d121b')
     R(mx, my - 1, 18, 11, '#0f1c2a')
     R(mx, my - 1, 18, 2, '#17293d')
-    const bars = [4, 7, 5, 8, 6]
-    for (let i = 0; i < bars.length; i += 1) {
-      const bh = bars[i] + Math.round(Math.sin(t * 2 + i) * 1)
-      R(mx + 2 + i * 3, my + 8 - bh, 2, bh, i % 2 === 0 ? pal.accent : pal.accentSoft)
-    }
-    R(mx + 2, my + 2, 6, 1, '#7fd6ff')
-    R(mx + 11, my + 2, 2, 1, '#63e39b')
     R(mx + 8, y - 1, 3, 2, '#2a3242')
 
     R(x + 22, y + 1, 18, 2, '#2b3242')
     R(x + 23, y + 1, 16, 1, '#4a556c')
     R(x + 12, y - 1, 3, 3, '#efe6d4')
     R(x + 12, y - 1, 1, 3, '#c9b89e')
-    drawSteam(g, x + 14, y - 2, t, 0.4)
     R(x + 14, y + 1, 7, 2, '#e8e1d0')
     R(x + 16, y + 1, 4, 1, '#c9bfa8')
     R(x + 4, y - 4, 2, 4, '#c99a4f')
@@ -629,7 +682,26 @@
     })
   }
 
-  function drawGMDesk(g, desk, t) {
+  function drawManagerDeskAnimated(g, desk, pal, t) {
+    const { x, y, w } = desk
+    const mx = x + w - 24
+    const my = y - 12
+    const bars = [4, 7, 5, 8, 6]
+    for (let i = 0; i < bars.length; i += 1) {
+      const bh = bars[i] + Math.round(Math.sin(t * 2 + i) * 1)
+      g.R(mx + 2 + i * 3, my + 8 - bh, 2, bh, i % 2 === 0 ? pal.accent : pal.accentSoft)
+    }
+    g.R(mx + 2, my + 2, 6, 1, '#7fd6ff')
+    g.R(mx + 11, my + 2, 2, 1, '#63e39b')
+    drawSteam(g, x + 14, y - 2, t, 0.4)
+  }
+
+  function drawManagerDesk(g, desk, pal, label, t) {
+    drawManagerDeskBase(g, desk, pal, label)
+    drawManagerDeskAnimated(g, desk, pal, t)
+  }
+
+  function drawGMDeskBase(g, desk) {
     const { R, T } = g
     const { x, y, w } = desk
     R(x + 3, y + 14, w, 4, 'rgba(0, 0, 0, 0.32)')
@@ -656,16 +728,6 @@
     R(mx + 3, my + 2, 9, 1, '#7fd6ff')
     R(mx + 14, my + 2, 5, 1, '#63e39b')
     R(mx + 26, my + 2, 3, 1, '#ffc857')
-    for (let i = 0; i < 6; i += 1) {
-      const bh = 4 + Math.round(2 + Math.sin(t * 1.8 + i * 0.9) * 2)
-      R(mx + 3 + i * 4, my + 11 - bh, 2, bh, i % 2 === 0 ? '#5fd3c0' : '#f2b84b')
-    }
-    let py = my + 8
-    for (let i = 0; i < 10; i += 1) {
-      const yy = my + 9 - Math.round(2 + Math.sin(t * 1.3 + i * 0.7) * 2)
-      R(mx + 3 + i * 2.4, yy, 2, 1, '#ff9ab8')
-      py = yy
-    }
     R(mx + 15, y - 2, 4, 2, '#2a3242')
 
     R(x + 56, y + 1, 28, 2, '#2b3242')
@@ -673,7 +735,6 @@
     R(x + 88, y + 1, 4, 2, '#2b3242')
     R(x + 138, y - 1, 4, 3, '#efe6d4')
     R(x + 138, y - 1, 1, 3, '#c9b89e')
-    drawSteam(g, x + 140, y - 2, t, 0.9)
     R(x + 10, y, 14, 3, '#e8e1d0')
     R(x + 12, y, 8, 1, '#c9bfa8')
     R(x + 22, y + 1, 10, 2, '#f0e8d8')
@@ -697,7 +758,28 @@
     })
   }
 
-  function drawCoffeeStation(g, room, t) {
+  function drawGMDeskAnimated(g, desk, t) {
+    const { R } = g
+    const { x, y } = desk
+    const mx = x + 94
+    const my = y - 14
+    for (let i = 0; i < 6; i += 1) {
+      const bh = 4 + Math.round(2 + Math.sin(t * 1.8 + i * 0.9) * 2)
+      R(mx + 3 + i * 4, my + 11 - bh, 2, bh, i % 2 === 0 ? '#5fd3c0' : '#f2b84b')
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const yy = my + 9 - Math.round(2 + Math.sin(t * 1.3 + i * 0.7) * 2)
+      R(mx + 3 + i * 2.4, yy, 2, 1, '#ff9ab8')
+    }
+    drawSteam(g, x + 140, y - 2, t, 0.9)
+  }
+
+  function drawGMDesk(g, desk, t) {
+    drawGMDeskBase(g, desk)
+    drawGMDeskAnimated(g, desk, t)
+  }
+
+  function drawCoffeeStationBase(g, room) {
     const { R } = g
     const { x, y, w } = room.rect
     const bx = x + w - 38
@@ -707,13 +789,11 @@
     R(bx + 6, y + 117, 12, 6, '#141b29')
     R(bx + 7, y + 118, 5, 1, '#5fd3c0')
     R(bx + 7, y + 120, 3, 1, '#9fb4d4')
-    R(bx + 19, y + 117, 2, 2, Math.floor(t * 2) % 2 === 0 ? '#63e39b' : '#2f6a48')
     R(bx + 19, y + 120, 2, 2, '#ffc857')
     R(bx + 10, y + 124, 6, 5, '#0f1622')
     R(bx + 11, y + 127, 4, 3, '#f3ead9')
     R(bx + 11, y + 127, 4, 1, '#d8cbb3')
     R(bx + 9, y + 130, 8, 2, '#c9d2e1')
-    drawSteam(g, bx + 13, y + 125, t, 0.3)
     R(bx - 2, y + 136, 30, 8, '#3a2a20')
     R(bx - 3, y + 134, 32, 3, '#6a4a32')
     R(bx - 3, y + 134, 32, 1, '#8a6547')
@@ -721,8 +801,21 @@
     R(bx + 23, y + 130, 1, 4, '#efe6d4')
   }
 
-  function drawSofa(g, lounge, t) {
-    const { R, T } = g
+  function drawCoffeeStationAnimated(g, room, t) {
+    const { R } = g
+    const { x, y, w } = room.rect
+    const bx = x + w - 38
+    R(bx + 19, y + 117, 2, 2, Math.floor(t * 2) % 2 === 0 ? '#63e39b' : '#2f6a48')
+    drawSteam(g, bx + 13, y + 125, t, 0.3)
+  }
+
+  function drawCoffeeStation(g, room, t) {
+    drawCoffeeStationBase(g, room)
+    drawCoffeeStationAnimated(g, room, t)
+  }
+
+  function drawSofaBase(g, lounge) {
+    const { R } = g
     const { x, y, w } = lounge
     R(x + 2, y + 21, w, 3, 'rgba(0, 0, 0, 0.3)')
     R(x, y, w, 11, '#6f334c')
@@ -748,9 +841,19 @@
     R(x + Math.round(w / 2) + 1, y + 6, 1, 1, '#2a1c19')
     R(x + Math.round(w / 2) - 5, y + 8, 2, 1, '#c98d63')
     R(x + Math.round(w / 2) + 5, y + 7, 2, 2, '#c98d63')
+  }
+
+  function drawSofaZ(g, lounge, t) {
+    const { T } = g
+    const { x, y, w } = lounge
     if ((t % 6) < 3) {
       T('z', x + Math.round(w / 2) + 3, y + 1, { size: 5, weight: 700, color: '#cfe0f5', alpha: 0.75 })
     }
+  }
+
+  function drawSofa(g, lounge, t) {
+    drawSofaBase(g, lounge)
+    drawSofaZ(g, lounge, t)
   }
 
   const GLYPHS = {
@@ -760,7 +863,7 @@
     A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001']
   }
 
-  function drawNeonOrca(g, pos, t) {
+  function drawNeonOrcaBase(g, pos) {
     const { R, T } = g
     const { x, y } = pos
     const scale = 2
@@ -772,12 +875,10 @@
     letters.forEach((letter, li) => {
       const glyph = GLYPHS[letter]
       const gx = x + li * (5 * scale + 3)
-      const pr = Math.sin(t * 2.2 + li * 0.8) * 0.5 + 0.5
       for (let row = 0; row < 7; row += 1) {
         for (let col = 0; col < 5; col += 1) {
           if (glyph[row][col] === '1') {
             R(gx + col * scale, y + row * scale, scale, scale, colors[li])
-            if (pr > 0.75) R(gx + col * scale, y + row * scale, scale, 1, 'rgba(255,255,255,0.35)')
           }
         }
       }
@@ -792,8 +893,35 @@
     })
   }
 
+  function drawNeonOrcaOverlay(g, pos, t) {
+    const { R } = g
+    const { x, y } = pos
+    const scale = 2
+    const letters = ['O', 'R', 'C', 'A']
+    letters.forEach((letter, li) => {
+      const glyph = GLYPHS[letter]
+      const gx = x + li * (5 * scale + 3)
+      const pr = Math.sin(t * 2.2 + li * 0.8) * 0.5 + 0.5
+      if (pr <= 0.75) return
+      for (let row = 0; row < 7; row += 1) {
+        for (let col = 0; col < 5; col += 1) {
+          if (glyph[row][col] === '1') {
+            R(gx + col * scale, y + row * scale, scale, 1, 'rgba(255,255,255,0.35)')
+          }
+        }
+      }
+    })
+  }
+
+  function drawNeonOrca(g, pos, t) {
+    drawNeonOrcaBase(g, pos)
+    drawNeonOrcaOverlay(g, pos, t)
+  }
+
   global.BotOffice.parts = {
     makePainter,
+    clearMeasureCache,
+    getMeasureCacheStats,
     drawRoomShell,
     drawWindow,
     drawCurtain,
@@ -801,6 +929,8 @@
     drawWhiteboard,
     drawFramedArt,
     drawClock,
+    drawClockFace,
+    drawClockHands,
     drawDoor,
     drawProjectIcon,
     drawSign,
@@ -808,10 +938,22 @@
     drawSteam,
     drawCodeScreen,
     drawDeskPod,
+    drawDeskPodBase,
+    drawDeskPodScreens,
     drawManagerDesk,
+    drawManagerDeskBase,
+    drawManagerDeskAnimated,
     drawGMDesk,
+    drawGMDeskBase,
+    drawGMDeskAnimated,
     drawCoffeeStation,
+    drawCoffeeStationBase,
+    drawCoffeeStationAnimated,
     drawSofa,
-    drawNeonOrca
+    drawSofaBase,
+    drawSofaZ,
+    drawNeonOrca,
+    drawNeonOrcaBase,
+    drawNeonOrcaOverlay
   }
 })(window)
