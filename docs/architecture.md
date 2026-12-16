@@ -1,5 +1,7 @@
 # 像素 Bot 办公室架构与验收计划
 
+> 事项 42（全局底部入口、Orca 内置浏览器标签独立视图、本地页面服务与安全）的架构与任务规划见 [architecture-display.md](architecture-display.md)；其中记录内置标签按工作区隔离、C4 跨工作区常驻不可行的核实证据与待主人决策项。
+
 对应 [Issue #1](https://github.com/xunserver/orca-bot-office/issues/1) 和[已确认需求](requirements.md)。现状依据 `f606ad7` 中的实现（业务代码始于 `193ab2d`）及 README 的历史记录。下文区分已有能力、拟改接口和待取证项。当前尚未通过桌面验收。
 
 ## 入口与调用关系
