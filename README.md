@@ -27,10 +27,10 @@
 orca plugin system on
 
 # 1. 首次加载：会返回 approval_required 并给出确切授权范围与指纹命令
-orca plugin dev load /home/xun/Project/orca-bot-office
+orca plugin dev load .
 
 # 2. 主人确认授权后，按 Orca 返回的指纹执行（不要跳过授权）
-orca plugin dev load /home/xun/Project/orca-bot-office --approve <fingerprint>
+orca plugin dev load . --approve <fingerprint>
 
 # 3. 打开面板
 orca plugin open local.bot-office --panel office
@@ -40,7 +40,7 @@ orca plugin shot local.bot-office --panel office --theme dark --width 1400 --out
 orca plugin shot local.bot-office --panel office --theme light --width 1400 --out shots/office-all-light.png
 
 # 5. 开发完成后卸载开发目录
-orca plugin dev unload /home/xun/Project/orca-bot-office
+orca plugin dev unload .
 ```
 
 当前 Linux 开发宿主是 headless 的 `orca serve`（无桌面窗口）：`orca plugin dev load` 返回 `Plugin service is not available on this runtime`，`orca plugin shot` 返回 `Showing plugin panels is only available in the Orca desktop app`。桌面加载、授权与四张实图已通过配对的 Windows Orca Desktop（`--environment windows`）完成，见下方验证结果与 `shots/office-*.png`；官方 `orca plugin test` 仍需在含完整 declarative 测试资源的宿主复测。
@@ -94,17 +94,17 @@ worker 进程并行调用 Orca CLI（优先 `ORCA_CLI_COMMAND` / `ORCA_CLI_BIN_D
 `scripts/preview-shot.mjs` 使用无头 Chromium 渲染真实 `src/panel.html` 与全部脚本，注入实时采集快照或示例快照，并按真实布局计算高度；它绕过桌面宿主授权，**仅作开发预览，不能替代 `orca plugin shot` 的 T5 验收实图**。
 
 ```sh
-node scripts/preview-shot.mjs --mode live --theme dark --width 1400 --out /tmp/office-live-dark-1400.png
-node scripts/preview-shot.mjs --mode live --theme light --width 1400 --out /tmp/office-live-light-1400.png
-node scripts/preview-shot.mjs --mode live --theme dark --width 900 --height 720 --out /tmp/office-live-dark-900x720.png
-node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720 --out /tmp/office-live-light-900x720.png
+node scripts/preview-shot.mjs --mode live --theme dark --width 1400 --out preview-out/office-live-dark-1400.png
+node scripts/preview-shot.mjs --mode live --theme light --width 1400 --out preview-out/office-live-light-1400.png
+node scripts/preview-shot.mjs --mode live --theme dark --width 900 --height 720 --out preview-out/office-live-dark-900x720.png
+node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720 --out preview-out/office-live-light-900x720.png
 ```
 
 `shots/office-all-light.png`、`shots/office-all-dark.png`（1400 宽浅/深全景）与 `shots/office-narrow-light.png`、`shots/office-narrow-dark.png`（900 宽浅/深）由配对的 Windows Orca Desktop 通过 `orca plugin shot xunserver.bot-office --environment windows --panel office` 在最小化窗口下生成（2026-12-15，候选提交 `1e89243`，`themeApplied: true`、`settled: true`、`errors: []`）。`orca plugin shot` 的 HTML 面板不支持 `--height`，900 宽实图实际高度为 1292 CSS px（纵向可滚动覆盖末排）。`shots/bot-office-*.png` 为早期实现（`193ab2d`）的历史预览，仅作参考。
 
 本期状态栏入口候选 `a7a24ec` 的实机证据：`shots/c42-panel-{all,narrow}-{light,dark}.png`（面板四图）、`shots/c42-statusbar-{light,dark}.png`（底部状态栏浅/深条带）。
 
-## 验证结果（候选 main `a7a24ec`）
+## 验证结果（历史记录，候选 main `a7a24ec`）
 
 环境：Linux 开发宿主 headless `orca serve`（`orca 1.4.301`，Node `v24.21.0`）+ 配对的 Windows Orca Desktop（`--environment windows`，1.4.308；插件 `xunserver.bot-office` 运行于 main 候选 `a7a24ec`）。执行时间 2026-12-16。
 
@@ -112,25 +112,34 @@ node scripts/preview-shot.mjs --mode live --theme light --width 900 --height 720
 | --- | --- | --- |
 | 清单校验 | `orca plugin validate . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []`、`execution: trusted-worker`、`capabilities: []`；grants 含面板、命令 `openOffice`、状态栏项 `office` |
 | 插件检查 | `orca plugin check . --json` | 退出 0；`ok: true`、`valid: true`、`errors: []` |
-| 官方插件测试 | `orca plugin test . --json` | Linux 宿主退出 1：缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（非插件断言失败），需补齐资源的宿主复测 |
+| 官方插件测试 | `orca plugin test . --json` | Linux 宿主退出 1：缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`（非插件断言失败），需补齐资源的宿主复测 |
 | 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 退出 0；102 / 102 通过（`office-data.test.ts` 50 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 23），0 失败 |
 | Windows 更新与审批 | `orca plugin install xunserver/orca-bot-office@main --environment windows --approve <主人确认的指纹>` | 主人批准新增命令/状态栏项后更新成功：`status: running`、`commands: [openOffice]`、`statusBarItems: [office]`、提交 `a7a24ec` |
 | 状态栏入口显示 | `orca plugin shot xunserver.bot-office --environment windows --status-bar --theme {light,dark}`（最小化窗口） | 通过：2560×24 状态栏条带在右端显示机器人图标 +「办公室」；`shots/c42-statusbar-{light,dark}.png` |
 | 实际鼠标单击直达 | Windows 真实单击状态栏「办公室」（右栏原显示「主页」其他面板） | 通过：插件日志 `open-office ok`，整窗截图显示右侧栏切换为「Bot 办公室」并加载实时数据（总经理 1、项目经理 5、worker 5）；重复单击仍保持选中 |
 | 面板四图 | `orca plugin shot xunserver.bot-office --environment windows --panel office --theme {light,dark} --width 1400/900`（最小化窗口） | 4 张通过：`themeApplied: true`、`settled: true`、`errors: []`，存于 `shots/c42-panel-*.png`；1400 宽含总经理室 + 5 间经理室（xui、xunserver、研发平台、像素办公室、yui），双主题文字无截断 |
-| Windows 配对远端数据 | 自动加 `--environment 10.0.0.42` 查询全部 CLI | 通过：bot/project/agent/worktree/worker-list/chat 数据一致，面板为实时数据无 partial 误报 |
+| Windows 配对远端数据 | 自动加 `--environment <paired-environment>` 查询全部 CLI | 通过：bot/project/agent/worktree/worker-list/chat 数据一致，面板为实时数据无 partial 误报 |
 | 评审与复验 | 需求验收、UI 与交付、代码与回归、独立测试；D3 修复 #10 后原会话复验 | 第 #10 问题单的 6 类修复全部复验通过（超时预算、状态过滤、错误分类/回退、日志脱敏、环境隔离、测试补充）；本地 102/102、validate/check 通过 |
 | 待补实机项 | C1/C2/C3/C13 余项（悬停 tooltip、第二窗口、切换会话/工作区、右栏收起状态点击、办公室已选中重复点击已部分验证、900×720 实际滚动、A/B 全量回归） | 已记录待补；不将未验证项记为通过 |
 
 主题口径：浅色主题切换面板外壳，Canvas 像素场景保持深色；已验收口径不要求场景换肤。
 
-## 性能集成复验（P1 + P2 合并后 main）
+## 性能集成复验（P1 + P2 合并后 main，P3 历史记录）
 
 2026-12-16 将 `feat/perf-collect` 与 `feat/perf-panel` 按序合并到 `main`（合并提交 `418fc60`、`fb2ff4f`，无冲突），完整报告与同机成对基准见 [docs/perf/p3-integration-report.md](docs/perf/p3-integration-report.md)、[P1 报告](docs/perf/perf-collect-report.md)、[P2 报告](docs/perf/p2-panel-report.md)。
 
-- 本地等价测试 `123/123` 通过（`office-data.test.ts` 63 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 31）；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs` 退出 1。
+- 本地等价测试 `123/123` 通过（`office-data.test.ts` 63 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 31）；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs` 退出 1。
 - 同机成对 21 轮 auto（首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI）：相对基线 `564937a`，M1 P50/P95 为 `0.798/0.822`（1563.30/1675.48 对 1959.72/2037.49 ms），M2 P50/P95 为 `0.803/0.821`（1596.80/1702.80 对 1989.50/2073.70 ms），约提升 1.25x，**未达到 5 倍验收**。
 - 未达 5 倍的主因是 `worker-list` 6 页串行分页固定链；公开 CLI 暂无合规批量只读接口，缺口与契约建议见 [docs/perf/host-batch-gap.md](docs/perf/host-batch-gap.md)（Issue #11）。另有 Node CPU/分钟与 RSS 尾部分位、首帧绘制峰值等资源门禁风险，详见集成报告。
+
+## 当前候选验证记录（P4 修复，`fix/perf-r1` → `main`）
+
+日期：2026-12-16。候选基于 `53ec388`，修复提交 `af7c962`（失败测试）、`951fe98`（F1/F7）、`a415ffa`（F3/F4）、`631cb41`（F2/T-03）、`ce6d66e`（F5/F6），以及基准脚本/文档提交。完整说明见 [docs/perf/p4-fix-report.md](docs/perf/p4-fix-report.md)。
+
+- 本地等价测试 `133/133` 通过（`office-data.test.ts` 68 + `orca-ui-cli.test.ts` 29 + `panel.test.ts` 36）；`orca plugin validate . --json` 与 `orca plugin check . --json` 退出 0；官方 `orca plugin test . --json` 仍因缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs` 退出 1（环境资源阻塞，非断言失败）。
+- 同机成对 21 轮 auto（首轮保留、21/21 live、5 间经理室、每轮 17 次 CLI、峰值并发 4）：相对基线 `564937a`，M1 P50/P95 `2769.52/3255.17 → 1614.87/3055.13 ms`（比值 `0.583/0.939`），M2 P50/P95 `2801.90/3295.40 → 1647.00/3098.10 ms`（比值 `0.588/0.940`），无性能回归；**5 倍目标仍未达**，仍依赖宿主批量只读接口（Issue #11）。
+- 修复覆盖：F1 环境/合流键一致、F2 面板 AbortSignal 接线（刷新/切模式/超时/卸载取消宿主与 worker 请求）、F3 多层 detached 后代回收、F4 采集异常路径 abort/队列清理、F5 DPR 变化自动监听失效、F6 rAF 异常续帧、F7 日志/文档脱敏与基准脚本非法样本拦截、T-03 示例失败语义；P2/P3 报告计数、像素差异位置与脱敏表述已更正。
+- **待验项（不记为通过）**：当前候选的 Windows 配对桌面真实刷新/录屏/状态栏物理点击与四张实机图需重测（上文 `a7a24ec` 为历史证据）；真实高 DPR/GPU 合成、10 分钟稳态进程树 CPU/分钟与峰值内存、官方 `orca plugin test` 完整资源宿主复测；本轮观察到按分钟折算 Node CPU 约 1.17x、RSS P95 1.184x，资源门禁风险未闭合。
 
 ## 目录结构
 
@@ -139,7 +148,7 @@ orca-plugin.json           清单（trusted-worker，面板 office，entry src/p
 docs/requirements.md       已确认需求与验收条件
 docs/architecture.md       架构、直接归属契约、任务与验收映射
 docs/architecture-perf.md  性能基线、优化方案与验收计划
-docs/perf/                 脱敏采样数据、探针/统计脚本、宿主能力证据与 P1/P2/P3 报告
+docs/perf/                 采样数据（原始 JSONL 脱敏；汇总/报告用相对路径或占位符）、探针/统计脚本、宿主能力证据与 P1-P4 报告
 scripts/perf/              panel-bench.mjs、visual-parity.mjs 性能与视觉对照脚本
 src/
   panel.html / panel.css / panel.js   面板外壳、控件、主题、轮询、状态与降级逻辑

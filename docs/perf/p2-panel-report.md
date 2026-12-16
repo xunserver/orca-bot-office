@@ -9,18 +9,18 @@
 - 基线与候选同机顺序执行；原始样本为脱敏聚合计时、计数与尺寸，不含 CLI 参数、消息或 ID。
 
 ```sh
-mkdir -p /tmp/orca-bot-office-base-564937a
-git archive 564937a | tar -x -C /tmp/orca-bot-office-base-564937a
+mkdir -p <tmp>/orca-bot-office-base-564937a
+git archive 564937a | tar -x -C <tmp>/orca-bot-office-base-564937a
 
-export ORCA_CLI_COMMAND=/home/xun/.config/orca/cli/bin/orca
-export PW=/home/xun/.npm/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs
-export CHROME_PATH=/home/xun/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell
+export ORCA_CLI_COMMAND=<orca-cli-path>
+export PW=<playwright-index.mjs>
+export CHROME_PATH=<chromium-headless-shell-path>
 
-node scripts/perf/panel-bench.mjs --root /tmp/orca-bot-office-base-564937a \
+node scripts/perf/panel-bench.mjs --root <tmp>/orca-bot-office-base-564937a \
   --out docs/perf --label p2-base-564937a --rounds 21 --modes auto,open
 node scripts/perf/panel-bench.mjs --root "$PWD" \
   --out docs/perf --label p2-candidate --rounds 21 --modes auto,open
-node scripts/perf/visual-parity.mjs --baseline /tmp/orca-bot-office-base-564937a \
+node scripts/perf/visual-parity.mjs --baseline <tmp>/orca-bot-office-base-564937a \
   --candidate "$PWD" --out docs/perf/p2-visual-parity.json
 ```
 
@@ -47,7 +47,7 @@ node scripts/perf/visual-parity.mjs --baseline /tmp/orca-bot-office-base-564937a
 
 ## 3. 视觉与内存验证
 
-- 固定动画时间（`performance.now=500`、`Date` 固定）下，候选 vs 基线真实 Chromium 画布像素对照：900 宽 862×766 画布 6/660292 像素、1400 宽 1362×1210 画布 12/1648020 像素存在差异，最大通道差 1（均位于房间外溢出木纹的半透明合成舍入），浅/深主题一致；无结构性或遮挡差异。
+- 固定动画时间（`performance.now=500`、`Date` 固定）下，候选 vs 基线真实 Chromium 画布像素对照：900 宽 862×766 画布 6/660292 像素、1400 宽 1362×1210 画布 12/1648020 像素存在差异，最大通道差 1（真实复现位置为总经理（GM）办公桌阴影的半透明合成舍入区域，非房间外溢出木纹），浅/深主题一致；无结构性或遮挡差异。
 - 单元测试 110 项（原 102 + 新增 8）全部通过，覆盖：假时钟 4 s 边界、手动刷新重置、暂停/恢复；后台可见性继续轮询与到期恢复立即补查；摘要内容变更才更新 DOM 与时间/错误独立刷新；固定动画时间缓存层与直接绘制像素对照及帧动画；按房间稳定 ID 的成员/状态/溢出失效与主题、DPR、字体、布局失效；rAF 约 10 Hz、同帧合并、隐藏停画、恢复立即重绘、无 rAF 回退；16 MiB 预算上限、超限逐层回退直接绘制、连续帧内存稳定、`pagehide`/`stop` 释放像素缓存。
 
 ## 4. 遗留风险

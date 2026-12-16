@@ -16,48 +16,26 @@ function firstDefined(...values) {
   return undefined
 }
 
-function stableKeyValue(value) {
-  if (value && typeof value === 'object') {
-    try {
-      const keys = Object.keys(value).sort()
-      const ordered = {}
-      for (const key of keys) ordered[key] = value[key]
-      return JSON.stringify(ordered)
-    } catch {
-      return String(value)
-    }
-  }
-  return String(value).trim()
-}
-
 function resolveMode(input) {
   return input && input.mode === 'sample' ? 'sample' : 'auto'
 }
 
-function resolveTargetKey(input, context, defaults) {
-  const target = firstDefined(
-    input?.targetId,
-    input?.target,
-    context?.targetId,
-    context?.target,
-    defaults.targetId,
-    defaults.target
-  )
-  const environment = firstDefined(
+function resolveEnvironment(input, context, defaults) {
+  const value = firstDefined(
     input?.environment,
     input?.env,
     context?.environment,
     context?.env,
     defaults.environment
   )
-  const parts = []
-  if (target !== undefined && target !== '') parts.push(`target:${stableKeyValue(target)}`)
-  if (environment !== undefined && environment !== '') parts.push(`env:${stableKeyValue(environment)}`)
-  if (parts.length === 0) {
-    const fallback = String(process.env.ORCA_BOT_OFFICE_ENVIRONMENT ?? '').trim()
-    parts.push(fallback ? `env:${fallback}` : 'local')
-  }
-  return parts.join('|')
+  if (value !== undefined) return String(value).trim()
+  return String(process.env.ORCA_BOT_OFFICE_ENVIRONMENT ?? '').trim()
+}
+
+function resolveScopeKey(input, context, defaults) {
+  // The collector only scopes reads by environment; target/targetId cannot select another host.
+  const environment = resolveEnvironment(input, context, defaults)
+  return environment ? `env:${environment}` : 'local'
 }
 
 function resolveSignal(input, context) {
@@ -76,35 +54,44 @@ function resolveSignal(input, context) {
 
 function resolveCollectOptions(input, context, defaults) {
   const options = { mode: resolveMode(input) }
-  const environment = firstDefined(
+  const rawEnvironment = firstDefined(
     input?.environment,
     input?.env,
     context?.environment,
+    context?.env,
     defaults.environment
   )
-  if (environment !== undefined && environment !== '') options.environment = environment
-  const target = firstDefined(input?.target, context?.target, defaults.target)
-  if (target !== undefined) options.target = target
-  const targetId = firstDefined(input?.targetId, context?.targetId, defaults.targetId)
-  if (targetId !== undefined) options.targetId = targetId
+  if (rawEnvironment !== undefined) options.environment = String(rawEnvironment).trim()
   return options
+}
+
+function formatLogError(error) {
+  const name =
+    error && typeof error === 'object' && error.name ? String(error.name).trim() : ''
+  const rawMessage =
+    typeof error === 'string'
+      ? error
+      : error && typeof error === 'object' && error.message
+        ? String(error.message)
+        : '未知错误'
+  const message = rawMessage.split(/\r?\n/)[0].trim().slice(0, 240)
+  if (name && !message.startsWith(`${name}:`)) return `${name}: ${message}`.trim()
+  return message || name || '未知错误'
 }
 
 export function createOfficeSnapshotHandler({
   collect = collectSnapshot,
   now = () => Date.now(),
   log,
-  environment,
-  target,
-  targetId
+  environment
 } = {}) {
   const inFlight = new Map()
-  const defaults = { environment, target, targetId }
+  const defaults = { environment }
   return async function handle(input, context = {}) {
     const mode = resolveMode(input)
     const callerSignal = resolveSignal(input, context)
     if (callerSignal?.aborted) throw createAbortError()
-    const key = `${mode === 'sample' ? 'sample' : 'auto'}|${resolveTargetKey(input, context, defaults)}`
+    const key = `${mode}|${resolveScopeKey(input, context, defaults)}`
     let entry = inFlight.get(key)
     if (!entry || entry.settled || entry.controller.signal.aborted) {
       const controller = new AbortController()
@@ -123,7 +110,7 @@ export function createOfficeSnapshotHandler({
         } catch (error) {
           const message = String(error?.message || error || '未知错误')
           if (!controller.signal.aborted && typeof log === 'function') {
-            log(`bot-office snapshot failed: ${error?.stack || error}`)
+            log(`bot-office snapshot failed: ${formatLogError(error)}`)
           }
           return buildErrorSnapshot({
             now: now(),

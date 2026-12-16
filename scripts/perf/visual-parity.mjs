@@ -144,4 +144,10 @@ for (const width of widths) {
     console.log(JSON.stringify(row))
   }
 }
-if (outFile) fs.writeFileSync(outFile, `${JSON.stringify({ baseline, candidate, results }, null, 2)}\n`)
+if (outFile) {
+  const shown = (value) => path.relative(process.cwd(), value) || '.'
+  fs.writeFileSync(
+    outFile,
+    `${JSON.stringify({ baseline: shown(baseline), candidate: shown(candidate), results }, null, 2)}\n`
+  )
+}

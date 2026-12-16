@@ -19,7 +19,7 @@ git merge --no-ff origin/feat/perf-panel   -m "merge: 集成 P2 面板刷新与�
 - P1 合并提交：`418fc60`（14 文件：`src/collector.mjs`、`src/worker.mjs`、`src/office-data.test.ts`、`docs/perf/*`）。
 - P2 合并提交：`fb2ff4f`（16 文件：`src/panel.js`、`src/scene*.js`、`src/panel.test.ts`、`scripts/perf/*`、`docs/perf/*`）。
 - 两次合并均 `ort` 策略自动完成，**无冲突**，无需人工取舍；两分支改动文件集合仅共享 `docs/perf/` 目录但文件名互不重叠。
-- 未提交 `.orca/tools`、临时文件或未脱敏响应；`docs/perf/p3-*` 仅含聚合耗时、计数、尺寸与命令组/子命令。
+- 未提交 `.orca/tools`、临时文件或原始响应；`docs/perf/p3-*` 原始 JSONL 仅含聚合耗时、计数、尺寸与命令组/子命令，汇总 JSON 的 `root` 已记为相对路径或占位符，报告中的本机路径与 CLI/浏览器安装路径已改为占位符。
 
 ## 2. 集成后契约一致性核对
 
@@ -32,38 +32,38 @@ git merge --no-ff origin/feat/perf-panel   -m "merge: 集成 P2 面板刷新与�
 | 清单权限与入口 | `orca-plugin.json` 未改：`capabilities: []`、`execution: trusted-worker`、面板 `office`、命令 `openOffice`、状态栏项 `office` 均在 |
 | 状态栏 UI CLI | `src/orca-ui-cli.mjs` 与 `src/orca-ui-cli.test.ts` 相对 `564937a` 未改动，29 项测试通过 |
 | 归属规则 | `src/office-data.mjs` 未改；实时快照核对：`source=live`、5 间经理室、总经理存在、3 位 worker 全部直接归属、`unattributed=0`、`notes=0` |
-| 面板/场景模块 | P2 改动限 `panel.js`、`scene*.js`，工具函数与现有调用方兼容，29 项原面板/场景测试全部通过 |
+| 面板/场景模块 | P2 改动限 `panel.js`、`scene*.js`，工具函数与现有调用方兼容，原 23 项面板/场景测试全部通过（合并测试共 31 项 = 原 23 + 新增 8） |
 
 ## 3. 本地校验结果
 
 | 检查 | 命令 | 退出码 | 结果 |
 | --- | --- | ---: | --- |
-| 本地等价测试 | `node /home/xun/Project/orca-bot-office/.orca/tools/x/y/z/cli/index.js plugin test . --json` | 0 | `123/123` 通过，0 失败（`office-data.test.ts` 63、`orca-ui-cli.test.ts` 29、`panel.test.ts` 31） |
+| 本地等价测试 | `node .orca/tools/x/y/z/cli/index.js plugin test . --json` | 0 | `123/123` 通过，0 失败（`office-data.test.ts` 63、`orca-ui-cli.test.ts` 29、`panel.test.ts` 31） |
 | 清单校验 | `orca plugin validate . --json` | 0 | `ok:true`、`valid:true`、`errors:[]`、`capabilities:[]`、`grants` 含面板/命令/状态栏项 |
 | 插件检查 | `orca plugin check . --json` | 0 | `ok:true`、`valid:true`、`errors:[]` |
-| 官方插件测试 | `orca plugin test . --json` | 1 | 阻塞：缺 `/home/xun/.local/opt/resources/plugins/declarative/orca-test-register.mjs`（`ERR_MODULE_NOT_FOUND`，3 个测试文件均无法加载；非插件断言失败，与既有记录一致） |
+| 官方插件测试 | `orca plugin test . --json` | 1 | 阻塞：缺 `<orca-resources>/plugins/declarative/orca-test-register.mjs`（`ERR_MODULE_NOT_FOUND`，3 个测试文件均无法加载；非插件断言失败，与既有记录一致） |
 
 ## 4. 同机成对基准
 
 ### 4.1 环境与复现
 
 - Linux `6.8.0-151-generic` x86_64，8 vCPU，约 17 GiB RAM；Node `v24.21.0`；Orca CLI `1.4.301`；Playwright `1.65.1`，Chrome Headless Shell `160.0.8195.19`，禁 GPU、900×720、DPR 1、深色；真实 worker handler 与 CLI，仅用本地 HTML/CSS/JS 与函数桥接。
-- 基线为 `564937a` 干净归档 `/tmp/orca-bot-office-baseline-564937a`；集成后为 `main`（`fb2ff4f` 文档提交前业务树）。两者顺序同环境运行，各 21 轮 `auto`（含首轮），原始数据只保存聚合值。
+- 基线为 `564937a` 干净归档 `<tmp>/orca-bot-office-baseline-564937a`；集成后为 `main`（`fb2ff4f` 文档提交前业务树）。两者顺序同环境运行，各 21 轮 `auto`（含首轮），原始数据只保存聚合值。
 
 ```sh
-export ORCA_CLI_COMMAND=/home/xun/.config/orca/cli/bin/orca
-export PW=/home/xun/.npm/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs
-export CHROME_PATH=/home/xun/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell
+export ORCA_CLI_COMMAND=<orca-cli-path>
+export PW=<playwright-index.mjs>
+export CHROME_PATH=<chromium-headless-shell-path>
 
-node scripts/perf/panel-bench.mjs --root /tmp/orca-bot-office-baseline-564937a \
+node scripts/perf/panel-bench.mjs --root <tmp>/orca-bot-office-baseline-564937a \
   --out docs/perf --label p3-base-564937a --rounds 21 --modes auto
-node scripts/perf/panel-bench.mjs --root /home/xun/Project/orca-bot-office \
+node scripts/perf/panel-bench.mjs --root . \
   --out docs/perf --label p3-main --rounds 21 --modes auto
 python3 docs/perf/compare.py docs/perf/p3-base-564937a-auto.jsonl docs/perf/p3-main-auto.jsonl
 
 # 进程树 CPU 抽测（各 20 轮 collect）
-(cd /tmp/orca-bot-office-baseline-564937a && python3 docs/perf/cost.py) > docs/perf/p3-base-564937a-cost.jsonl
-(cd /home/xun/Project/orca-bot-office && python3 docs/perf/cost.py) > docs/perf/p3-main-cost.jsonl
+(cd <tmp>/orca-bot-office-baseline-564937a && python3 docs/perf/cost.py) > docs/perf/p3-base-564937a-cost.jsonl
+(cd . && python3 docs/perf/cost.py) > docs/perf/p3-main-cost.jsonl
 ```
 
 ### 4.2 M1/M2 与资源对比（21 轮 auto，ms 除注明外）
@@ -115,6 +115,6 @@ python3 docs/perf/compare.py docs/perf/p3-base-564937a-auto.jsonl docs/perf/p3-m
 
 ## 6. 产物
 
-- 原始脱敏数据与汇总：[p3-base-564937a-auto.jsonl](p3-base-564937a-auto.jsonl)、[p3-base-564937a-summary.json](p3-base-564937a-summary.json)、[p3-main-auto.jsonl](p3-main-auto.jsonl)、[p3-main-summary.json](p3-main-summary.json)、[p3-compare.txt](p3-compare.txt)。
+- 原始脱敏数据与汇总：[p3-base-564937a-auto.jsonl](p3-base-564937a-auto.jsonl)、[p3-base-564937a-summary.json](p3-base-564937a-summary.json)、[p3-main-auto.jsonl](p3-main-auto.jsonl)、[p3-main-summary.json](p3-main-summary.json)、[p3-compare.txt](p3-compare.txt)。汇总 JSON 的 `root` 在 P4 文档清理中改为相对路径/占位符，指标数值未变。
 - 进程树 CPU 抽测：[p3-base-564937a-cost.jsonl](p3-base-564937a-cost.jsonl)、[p3-main-cost.jsonl](p3-main-cost.jsonl)、[p3-cost-compare.txt](p3-cost-compare.txt)。
 - 前置报告：[perf-collect-report.md](perf-collect-report.md)、[p2-panel-report.md](p2-panel-report.md)、[host-batch-gap.md](host-batch-gap.md)。

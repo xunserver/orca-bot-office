@@ -13,7 +13,7 @@
 复现命令（仅读取）：
 
 ```sh
-export ORCA_CLI_COMMAND=/home/xun/.config/orca/cli/bin/orca
+export ORCA_CLI_COMMAND=<orca-cli-path>
 "$ORCA_CLI_COMMAND" --version
 "$ORCA_CLI_COMMAND" agent-context --json
 "$ORCA_CLI_COMMAND" host list --json

@@ -3176,3 +3176,251 @@ test('office.snapshot recovers after failure and does not persist completed snap
   assert.equal(calls, 3)
   assert.equal(third.marker, 3)
 })
+
+test('office.snapshot forwards context.env to collection and coalesces by resolved environment only', async () => {
+  const starts = []
+  const handler = createOfficeSnapshotHandler({
+    now: () => 1,
+    collect: async (options) => {
+      const deferred = makeDeferred()
+      starts.push({ options, deferred })
+      return await deferred.promise
+    }
+  })
+  const pA = handler({ mode: 'auto' }, { env: 'env-context' })
+  const pB = handler({ mode: 'auto', environment: 'env-context' })
+  const pC = handler({ mode: 'auto' }, { env: 'env-other' })
+  await waitUntil(() => starts.length === 2)
+  assert.equal(starts.length, 2)
+  assert.equal(starts[0].options.environment, 'env-context')
+  assert.equal(starts[1].options.environment, 'env-other')
+
+  const pT1 = handler({ mode: 'auto', targetId: 'target-1' })
+  const pT2 = handler({ mode: 'auto', target: 'target-2' })
+  const pLocal = handler({ mode: 'auto' })
+  await waitUntil(() => starts.length === 3)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(
+    starts.length,
+    3,
+    'target/targetId-only requests must not split collection because the collector does not scope by target'
+  )
+
+  starts[0].deferred.resolve({ source: 'live', projects: [], tag: 'ctx' })
+  starts[1].deferred.resolve({ source: 'live', projects: [], tag: 'other' })
+  starts[2].deferred.resolve({ source: 'live', projects: [], tag: 'local' })
+  const [a, b, c, t1, t2, local] = await Promise.all([pA, pB, pC, pT1, pT2, pLocal])
+  assert.equal(a.tag, 'ctx')
+  assert.equal(b.tag, 'ctx')
+  assert.equal(c.tag, 'other')
+  assert.equal(t1.tag, 'local')
+  assert.equal(t2.tag, 'local')
+  assert.equal(local.tag, 'local')
+})
+
+test('office.snapshot honors context.signal cancellation for subscribers', async () => {
+  const starts = []
+  const handler = createOfficeSnapshotHandler({
+    now: () => 1,
+    collect: async (options) => {
+      const deferred = makeDeferred()
+      starts.push({ options, deferred })
+      return await deferred.promise
+    }
+  })
+  const acA = new AbortController()
+  const acB = new AbortController()
+  const pA = handler({ mode: 'auto' }, { signal: acA.signal })
+  const pB = handler({ mode: 'auto' }, { signal: acB.signal })
+  await waitUntil(() => starts.length === 1)
+  assert.equal(starts[0].options.signal.aborted, false)
+
+  acA.abort()
+  let abortError = null
+  try {
+    await pA
+  } catch (error) {
+    abortError = error
+  }
+  assert.ok(abortError && abortError.name === 'AbortError')
+  assert.equal(starts[0].options.signal.aborted, false, 'shared collection continues for remaining subscriber')
+
+  acB.abort()
+  let lastError = null
+  try {
+    await pB
+  } catch (error) {
+    lastError = error
+  }
+  assert.ok(lastError && lastError.name === 'AbortError')
+  assert.equal(starts[0].options.signal.aborted, true, 'last context.signal subscriber cancels shared collection')
+})
+
+test('runOrcaJson reaps detached descendants after an intermediate process exits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-reap-multi-'))
+  const grandPidFile = path.join(dir, 'grand.pid')
+  const middleScript = path.join(dir, 'middle.cjs')
+  const topScript = path.join(dir, 'top.cjs')
+  fs.writeFileSync(
+    middleScript,
+    [
+      "const {spawn}=require('child_process')",
+      "const fs=require('fs')",
+      "const grand=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'})",
+      'grand.unref()',
+      `fs.writeFileSync(${JSON.stringify(grandPidFile)}, String(grand.pid))`,
+      'process.exit(0)'
+    ].join(';')
+  )
+  fs.writeFileSync(
+    topScript,
+    [
+      "const {spawn}=require('child_process')",
+      `const mid=spawn(process.execPath,[${JSON.stringify(middleScript)}],{detached:true,stdio:'ignore'})`,
+      'mid.unref()',
+      'setInterval(()=>{},1000)'
+    ].join(';')
+  )
+  let grandPid = null
+  try {
+    let timeoutError = null
+    try {
+      await runOrcaJson([topScript], { cli: process.execPath, timeoutMs: 1200 })
+    } catch (error) {
+      timeoutError = error
+    }
+    assert.ok(timeoutError && timeoutError.code === 'timeout')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(fs.existsSync(grandPidFile), true, 'grandchild process should have written its pid')
+    grandPid = Number(fs.readFileSync(grandPidFile, 'utf8'))
+    let alive = true
+    try {
+      process.kill(grandPid, 0)
+    } catch {
+      alive = false
+    }
+    if (alive) {
+      try {
+        process.kill(grandPid, 'SIGKILL')
+      } catch {
+        // Best-effort cleanup for a failed assertion.
+      }
+    }
+    assert.equal(alive, false, `detached grandchild ${grandPid} should be reaped after intermediate exit`)
+  } finally {
+    if (grandPid) {
+      try {
+        process.kill(grandPid, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // Ignore cleanup failure.
+    }
+  }
+})
+
+test('collectSnapshot aborts in-flight work and stops queued tasks when processing throws', async () => {
+  const callLog = []
+  const chatSignals = []
+  const run = (args, opts) => {
+    const effective = args[0] === '--environment' ? args.slice(2) : args
+    const key = effective.join(' ')
+    callLog.push(key)
+    if (key === 'orchestration worker-list --full --json') {
+      const badWorker = new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('worker getter boom')
+          }
+        }
+      )
+      return Promise.resolve({
+        workers: [badWorker],
+        scope: { source: 'all' },
+        page: { total: 1, hasMore: false, nextCursor: null }
+      })
+    }
+    if (key === 'bot list --json') {
+      return Promise.resolve({
+        bots: [
+          { id: 'b1', name: '经理1' },
+          { id: 'b2', name: '经理2' }
+        ]
+      })
+    }
+    if (key === 'project list --json') return Promise.resolve({ projects: [] })
+    if (key === 'agent list --json') {
+      return Promise.resolve({ agents: [], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: [] } })
+    }
+    if (key === 'worktree ps --json') {
+      return Promise.resolve({
+        worktrees: [],
+        truncated: false,
+        totalCount: 0,
+        hostScope: { hostIds: ['local'], omittedHostIds: [] }
+      })
+    }
+    if (effective[0] === 'bot' && effective[1] === 'chats') {
+      return new Promise((resolve, reject) => {
+        const signal = opts && opts.signal
+        chatSignals.push(signal)
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(new Error('aborted'))
+        }
+        const timer = setTimeout(() => resolve({ chats: [] }), 30)
+        if (signal) {
+          if (signal.aborted) onAbort()
+          else signal.addEventListener('abort', onAbort, { once: true })
+        }
+      })
+    }
+    return Promise.resolve({})
+  }
+  let error = null
+  try {
+    await collectSnapshot({
+      mode: 'auto',
+      environment: 'env-fail',
+      concurrency: 1,
+      budgetMs: 5000,
+      now: () => 1,
+      run
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.ok(error && /worker getter boom/.test(error.message), `expected processing error, got ${error}`)
+  await new Promise((resolve) => setTimeout(resolve, 90))
+  assert.equal(chatSignals.length, 1, 'queued chats must not start after the collection aborts')
+  assert.ok(chatSignals[0] && chatSignals[0].aborted === true, 'in-flight work signal is aborted on cleanup')
+})
+
+test('worker failure log keeps error category and sanitized message without stack frames', async () => {
+  const logs = []
+  const handler = createOfficeSnapshotHandler({
+    now: () => 1,
+    log: (message) => logs.push(String(message)),
+    collect: async () => {
+      const error = new Error('CLI 调用失败')
+      error.name = 'CollectError'
+      error.stack =
+        'CollectError: CLI 调用失败\n    at secret (/home/xun/secret/path/worker.mjs:1:1)'
+      throw error
+    }
+  })
+  const snapshot = await handler({ mode: 'auto' })
+  assert.equal(snapshot.source, 'error')
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /snapshot failed/)
+  assert.match(logs[0], /CollectError/)
+  assert.match(logs[0], /CLI 调用失败/)
+  assert.equal(logs[0].includes('\n'), false, 'log should be single-line')
+  assert.equal(logs[0].includes('worker.mjs:1:1'), false, 'log must not include stack frames')
+  assert.equal(logs[0].includes('/home/xun/secret'), false, 'log must not include stack paths')
+})

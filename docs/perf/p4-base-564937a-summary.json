@@ -1,0 +1,80 @@
+{
+  "root": "<tmp>/d3-base-564937a",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p4-base-564937a",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 2801.9,
+        "p95": 3295.4,
+        "max": 3396.2
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 2895.8,
+        "p95": 2895.8,
+        "max": 2895.8
+      },
+      "drawMs": {
+        "n": 1388,
+        "p50": 1.8,
+        "p95": 3.1,
+        "max": 7.8
+      },
+      "frameDeltaMs": {
+        "n": 1387,
+        "p50": 100,
+        "p95": 100.4,
+        "max": 103.6
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 6780.3,
+        "p95": 7266.2,
+        "max": 7377.7
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 2769.52,
+          "p95": 3255.17,
+          "max": 3369.31
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 63.06,
+          "p95": 114.51,
+          "max": 116.27
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 164.01,
+          "p95": 178.54,
+          "max": 180.16
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p4-base-564937a-auto.jsonl"
+    }
+  ]
+}

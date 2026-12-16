@@ -253,6 +253,7 @@
     const gmPresent = Boolean(snapshot.generalManager)
     const sig = [
       snapshot.source,
+      state.mode === 'sample' ? 1 : 0,
       gmPresent ? 1 : 0,
       totals.projects,
       totals.managers,
@@ -285,7 +286,9 @@
     if (totals.unattributed > 0) {
       nodes.push(chip('未归属 worker', totals.unattributed, 'warn'))
     }
-    if (snapshot.source === 'sample') nodes.push(chip('示例数据', '手动', 'sample'))
+    if (snapshot.source === 'sample' || state.mode === 'sample') {
+      nodes.push(chip('示例数据', '手动', 'sample'))
+    }
     summaryEl.replaceChildren(...nodes)
   }
 
@@ -298,7 +301,12 @@
       return { label: '加载中…', tone: 'loading' }
     }
     const source = snapshot.source
-    if (source === 'sample') return { label: '示例数据 · 手动', tone: 'sample' }
+    if (state.mode === 'sample' || source === 'sample') {
+      if (state.error || source === 'error') return { label: '示例数据 · 读取失败', tone: 'sample' }
+      if (source === 'sample') return { label: '示例数据 · 手动', tone: 'sample' }
+      if (source === 'partial') return { label: '示例数据 · 部分实时', tone: 'sample' }
+      return { label: '示例数据 · 未使用实时状态', tone: 'sample' }
+    }
     if (state.stale || source === 'error') {
       return {
         label: state.lastLiveSuccessAt ? '实时读取失败 · 画面已过期' : '读取失败',
@@ -317,7 +325,11 @@
       return state.loading ? '正在连接 Orca…' : '尚无实时成功'
     }
     const source = snapshot.source
-    if (source === 'sample') return '示例数据 · 未使用实时状态'
+    if (state.mode === 'sample' || source === 'sample') {
+      if (state.error || source === 'error') return '示例数据 · 读取失败'
+      if (source === 'partial') return '示例数据 · 部分实时'
+      return '示例数据 · 未使用实时状态'
+    }
     if (state.stale || source === 'error') {
       return state.lastLiveSuccessAt
         ? `上次实时成功 ${formatTime(state.lastLiveSuccessAt)}`
@@ -346,17 +358,21 @@
   function renderNotices() {
     const snapshot = state.snapshot
     const source = snapshot && snapshot.source
+    const sampleMode = state.mode === 'sample' || source === 'sample'
     const loadingSample = !snapshot && state.loading && state.mode === 'sample'
+    const sampleFailed = sampleMode && (state.error || source === 'error')
     const sampleOn = toggleNotice(
       sampleNoticeEl,
-      source === 'sample' || loadingSample,
+      sampleMode || loadingSample,
       loadingSample
         ? '示例数据 · 手动：正在读取示例数据…（示例人数与状态不混入实时统计）'
-        : '示例数据 · 非实时画面 · 仅由手动切换进入（示例人数与状态不混入实时统计）'
+        : sampleFailed
+          ? '示例数据 · 手动：示例数据读取失败，未使用实时状态（示例人数与状态不混入实时统计）'
+          : '示例数据 · 非实时画面 · 仅由手动切换进入（示例人数与状态不混入实时统计）'
     )
     const staleOn = toggleNotice(
       staleNoticeEl,
-      Boolean(state.stale && state.error),
+      Boolean(state.stale && state.error && state.mode !== 'sample'),
       `画面已过期：当前保留上次画面，未反映最新 Orca 状态。上次实时成功：${
         state.lastLiveSuccessAt ? formatTime(state.lastLiveSuccessAt) : '暂无'
       }`
@@ -366,10 +382,12 @@
       (snapshot && snapshot.error) ||
       (snapshot && Array.isArray(snapshot.notes) && snapshot.notes[0]) ||
       ''
+    const errorPrefix =
+      state.mode === 'sample' ? '示例数据读取失败' : state.stale ? '实时读取失败' : '读取失败'
     const errorOn = toggleNotice(
       errorNoticeEl,
       Boolean(state.error || source === 'error'),
-      errorDetail ? `${state.stale ? '实时读取失败' : '读取失败'}：${errorDetail}` : '读取失败'
+      errorDetail ? `${errorPrefix}：${errorDetail}` : errorPrefix
     )
     const partialNotes =
       snapshot && Array.isArray(snapshot.notes) ? snapshot.notes.filter(Boolean) : []
@@ -397,7 +415,7 @@
       for (const note of snapshot.notes) push(note)
     }
     if (state.error && !notes.some((note) => note.includes(state.error))) {
-      push(`读取失败原因：${state.error}`)
+      push(`${state.mode === 'sample' ? '示例数据读取失败原因' : '读取失败原因'}：${state.error}`)
     }
     if (snapshot && Array.isArray(snapshot.projects)) {
       for (const project of snapshot.projects) {
@@ -503,11 +521,21 @@
     scene.setSnapshot(next || loadingSceneSnapshot())
   }
 
+  function abortRequestController(req) {
+    if (!req || !req.controller) return
+    try {
+      if (!req.controller.signal.aborted) req.controller.abort()
+    } catch {
+      // Aborting an already aborted controller is harmless.
+    }
+  }
+
   function invalidateActiveRequest() {
     const previous = state.activeRequest
     if (previous && !previous.done) {
       previous.done = true
       if (previous.timerId) window.clearTimeout(previous.timerId)
+      abortRequestController(previous)
     }
     state.activeRequest = null
     state.loading = false
@@ -653,7 +681,19 @@
     invalidateActiveRequest()
     clearPollTimer()
     const reqMode = state.mode
-    const req = { id: ++state.requestSeq, mode: reqMode, done: false, timerId: null }
+    let controller = null
+    try {
+      if (typeof AbortController === 'function') controller = new AbortController()
+    } catch {
+      controller = null
+    }
+    const req = {
+      id: ++state.requestSeq,
+      mode: reqMode,
+      done: false,
+      timerId: null,
+      controller
+    }
     state.activeRequest = req
     state.loading = true
     renderChrome()
@@ -664,11 +704,13 @@
       if (!orca || !orca.plugin || typeof orca.plugin.request !== 'function') {
         throw new Error('当前环境没有可用的 Orca 插件通道')
       }
+      const requestOptions = { timeoutMs: REQUEST_TIMEOUT_MS }
+      if (controller) requestOptions.signal = controller.signal
       requestPromise = Promise.resolve(
         orca.plugin.request(
           'office.snapshot',
           { mode: reqMode === 'sample' ? 'sample' : 'auto' },
-          { timeoutMs: REQUEST_TIMEOUT_MS }
+          requestOptions
         )
       )
     } catch (error) {
@@ -681,6 +723,7 @@
         const error = new Error(`读取超时（超过 ${Math.round(REQUEST_TIMEOUT_MS / 1000)} 秒）`)
         error.code = 'timeout'
         reject(error)
+        abortRequestController(req)
       }, REQUEST_TIMEOUT_MS)
     })
     req.timerId = timeoutId
@@ -771,6 +814,11 @@
     else scene.render()
   }
 
+  function handlePageHide() {
+    clearPollTimer()
+    invalidateActiveRequest()
+  }
+
   function init() {
     scene.setSnapshot(null)
     scene.start()
@@ -778,6 +826,10 @@
     bindControls()
     if (document && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', handlePageHide)
+      window.addEventListener('beforeunload', handlePageHide)
     }
     renderChrome()
     requestSnapshot()

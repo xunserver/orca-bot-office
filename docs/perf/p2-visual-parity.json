@@ -1,6 +1,6 @@
 {
-  "baseline": "/tmp/orca-bot-office-base-564937a",
-  "candidate": "/home/xun/orca/workspaces/orca-bot-office/perf-panel",
+  "baseline": "<tmp>/orca-bot-office-base-564937a",
+  "candidate": ".",
   "results": [
     {
       "width": 900,

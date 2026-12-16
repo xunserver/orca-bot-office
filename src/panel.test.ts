@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
+import { createOfficeSnapshotHandler } from './worker.mjs'
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PANEL_HTML = fs.readFileSync(path.join(SRC_DIR, 'panel.html'), 'utf8')
@@ -523,6 +524,59 @@ function pixelDiffSummary(a, b, width) {
   return { diffChannels, diffPixels, maxDiff, samples }
 }
 
+function createMatchMediaMock(sandbox) {
+  const entries = []
+  return {
+    matchMedia(query) {
+      const match = /resolution:\s*([\d.]+)dppx/.exec(String(query))
+      const expected = match ? Number(match[1]) : null
+      const listeners = []
+      const entry = {
+        query: String(query),
+        listeners,
+        matches: expected === null ? false : expected === Number(sandbox.devicePixelRatio || 1)
+      }
+      const supportsAddEventListener = true
+      const media = {
+        media: entry.query,
+        get matches() {
+          return entry.matches
+        },
+        addEventListener(type, handler) {
+          if (type === 'change' && typeof handler === 'function' && !listeners.includes(handler)) {
+            listeners.push(handler)
+          }
+        },
+        removeEventListener(type, handler) {
+          if (type !== 'change') return
+          const index = listeners.indexOf(handler)
+          if (index >= 0) listeners.splice(index, 1)
+        }
+      }
+      if (!supportsAddEventListener) return media
+      entry.media = media
+      entries.push(entry)
+      return media
+    },
+    change(nextDpr) {
+      sandbox.devicePixelRatio = nextDpr
+      for (const entry of [...entries]) {
+        const match = /resolution:\s*([\d.]+)dppx/.exec(entry.query)
+        const expected = match ? Number(match[1]) : null
+        const nextMatches = expected === null ? false : expected === Number(nextDpr)
+        if (nextMatches === entry.matches) continue
+        entry.matches = nextMatches
+        for (const handler of [...entry.listeners]) {
+          handler({ matches: nextMatches, media: entry.query })
+        }
+      }
+    },
+    listenerCount() {
+      return entries.reduce((sum, entry) => sum + entry.listeners.length, 0)
+    }
+  }
+}
+
 function createSceneHarness(options = {}) {
   const clock = createClock()
   const raf = options.raf ? createRafController() : null
@@ -536,6 +590,8 @@ function createSceneHarness(options = {}) {
   sandbox.setInterval = clock.setInterval
   sandbox.clearInterval = clock.clearInterval
   sandbox.devicePixelRatio = options.dpr || 1
+  const media = createMatchMediaMock(sandbox)
+  sandbox.matchMedia = (query) => media.matchMedia(query)
   const windowListeners = {}
   sandbox.addEventListener = (type, handler) => {
     if (!windowListeners[type]) windowListeners[type] = []
@@ -597,6 +653,7 @@ function createSceneHarness(options = {}) {
     clock,
     doc,
     raf,
+    media,
     setVisibility(hidden) {
       doc.visibilityState = hidden ? 'hidden' : 'visible'
       doc.hidden = Boolean(hidden)
@@ -769,7 +826,7 @@ function createDom(recordOps) {
   return { elements, canvas, stage, ctx, document }
 }
 
-function createMockOrca() {
+function createMockOrca(requestImpl) {
   const requests = []
   const handlers = {}
   const orca = {
@@ -784,6 +841,9 @@ function createMockOrca() {
     },
     plugin: {
       request(name, input, options) {
+        if (typeof requestImpl === 'function') {
+          return requestImpl(name, input, options)
+        }
         return new Promise((resolve, reject) => {
           requests.push({ name, input, options, resolve, reject, settled: false })
         })
@@ -802,9 +862,10 @@ function createMockOrca() {
 
 function createPanelHarness(options = {}) {
   const clock = createClock()
-  const mock = createMockOrca()
+  const mock = createMockOrca(options.requestImpl)
   const dom = createDom(Boolean(options.recordOps))
   const sandbox = {}
+  const windowListeners = {}
   sandbox.window = sandbox
   sandbox.document = dom.document
   sandbox.console = console
@@ -815,6 +876,14 @@ function createPanelHarness(options = {}) {
   sandbox.setInterval = clock.setInterval
   sandbox.clearInterval = clock.clearInterval
   sandbox.devicePixelRatio = 1
+  sandbox.AbortController = AbortController
+  sandbox.addEventListener = (type, handler) => {
+    if (!windowListeners[type]) windowListeners[type] = []
+    windowListeners[type].push(handler)
+  }
+  sandbox.removeEventListener = (type, handler) => {
+    windowListeners[type] = (windowListeners[type] || []).filter((item) => item !== handler)
+  }
   sandbox.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   sandbox.orca = mock.orca
   const raf = options.raf ? createRafController() : null
@@ -845,6 +914,9 @@ function createPanelHarness(options = {}) {
       dom.document.visibilityState = hidden ? 'hidden' : 'visible'
       dom.document.hidden = Boolean(hidden)
       dom.document.dispatch('visibilitychange')
+    },
+    dispatchWindow(type) {
+      for (const handler of [...(windowListeners[type] || [])]) handler({ type })
     },
     advance: (ms) => clock.advance(ms),
     skip: (ms) => clock.skip(ms),
@@ -2406,4 +2478,185 @@ test('layer cache stays within 16 MiB, falls back over budget and releases on un
   assert.ok(h2.scene.getRenderStats().bytes > 0)
   h2.scene.stop()
   assert.equal(h2.scene.getRenderStats().bytes, 0)
+})
+
+test('panel passes AbortSignal and aborts on refresh, mode switch, timeout and pagehide', async () => {
+  const h = createPanelHarness()
+  assert.equal(h.requests.length, 1)
+  const firstSignal = h.requests[0].options && h.requests[0].options.signal
+  assert.ok(firstSignal && typeof firstSignal.aborted === 'boolean', 'request receives AbortSignal')
+  assert.equal(firstSignal.aborted, false)
+
+  h.api.refresh()
+  assert.equal(h.requests.length, 2)
+  assert.equal(firstSignal.aborted, true, 'superseded request aborts host request')
+
+  const secondSignal = h.requests[1].options.signal
+  assert.equal(secondSignal.aborted, false)
+  h.elements['sample-btn'].click()
+  assert.equal(h.requests.length, 3)
+  assert.equal(secondSignal.aborted, true, 'mode switch aborts active host request')
+  assert.equal(h.requests[2].input.mode, 'sample')
+  const sampleSignal = h.requests[2].options.signal
+
+  await h.advance(h.api.constants.REQUEST_TIMEOUT_MS + 5)
+  assert.equal(sampleSignal.aborted, true, 'local timeout aborts host request')
+
+  h.elements['sample-btn'].click()
+  assert.equal(h.requests.length, 4)
+  assert.equal(h.requests[3].input.mode, 'auto')
+  const lastSignal = h.requests[3].options.signal
+  assert.equal(lastSignal.aborted, false)
+  h.dispatchWindow('pagehide')
+  assert.equal(lastSignal.aborted, true, 'pagehide aborts active host request')
+})
+
+test('panel AbortSignal cancels shared worker collection through the real handler', async () => {
+  const starts = []
+  const handler = createOfficeSnapshotHandler({
+    collect: (options) => {
+      let resolveJob
+      const job = new Promise((resolve) => {
+        resolveJob = resolve
+      })
+      starts.push({ options, resolve: resolveJob })
+      return job
+    }
+  })
+  const h = createPanelHarness({
+    requestImpl: (name, input, options) => handler(input, { signal: options && options.signal })
+  })
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].options.mode, 'auto')
+  assert.equal(starts[0].options.signal.aborted, false)
+
+  h.elements['sample-btn'].click()
+  assert.equal(starts.length, 2)
+  assert.equal(starts[0].options.signal.aborted, true, 'panel abort reaches worker collect signal')
+  assert.equal(starts[1].options.mode, 'sample')
+  assert.equal(starts[1].options.signal.aborted, false)
+  starts[1].resolve(sampleSnapshot())
+  await h.flush()
+  assert.equal(h.elements['source-badge'].textContent, '示例数据 · 手动')
+
+  h.elements['sample-btn'].click()
+  assert.equal(starts.length, 3)
+  assert.equal(starts[1].options.signal.aborted, false)
+  h.dispatchWindow('pagehide')
+  assert.equal(starts[2].options.signal.aborted, true)
+})
+
+test('scene listens for devicePixelRatio changes and invalidates caches automatically', async () => {
+  const h = createSceneHarness({ width: 520, raf: true })
+  const snap = makeSnapshot({
+    projects: [project(0, 'DPR 项目', { workers: [worker('d1', 'DPR worker', 'working')] })]
+  })
+  h.scene.setSnapshot(snap)
+  h.scene.start()
+  await h.raf.frame()
+  let stats = h.scene.getRenderStats()
+  assert.equal(h.canvas.width, 520)
+  const layers = stats.layers
+  assert.ok(layers > 0)
+  const buildsBefore = stats.builds
+
+  h.media.change(2)
+  await h.raf.frame()
+  stats = h.scene.getRenderStats()
+  assert.equal(h.canvas.width, 1040, 'canvas backing store follows devicePixelRatio')
+  assert.equal(stats.builds, buildsBefore + layers, 'all cached layers rebuild on DPR change')
+  assert.ok(stats.bytes <= stats.budgetBytes)
+
+  const buildsBeforeBack = stats.builds
+  h.media.change(1)
+  await h.raf.frame()
+  stats = h.scene.getRenderStats()
+  assert.equal(h.canvas.width, 520)
+  assert.equal(stats.builds, buildsBeforeBack + layers, 'changing DPR back rebuilds layers')
+
+  h.scene.stop()
+  assert.equal(h.media.listenerCount(), 0, 'stop removes DPR listener')
+})
+
+test('rAF frame callback keeps scheduling after a draw exception', async () => {
+  const h = createSceneHarness({ width: 520, raf: true })
+  h.scene.setSnapshot(
+    makeSnapshot({
+      projects: [project(0, '异常帧项目', { workers: [worker('e1', 'worker', 'working')] })]
+    })
+  )
+  h.scene.start()
+  await h.raf.frame()
+  const original = h.SH.drawScene
+  let throwNext = true
+  let successfulAfterThrow = 0
+  h.SH.drawScene = (...args) => {
+    if (throwNext) {
+      throwNext = false
+      throw new Error('draw boom')
+    }
+    successfulAfterThrow += 1
+    return original(...args)
+  }
+  h.scene.render()
+  await h.raf.frame(10)
+  assert.equal(throwNext, false, 'draw exception was thrown')
+  assert.equal(h.raf.pending(), 1, 'animation loop reschedules after a frame exception')
+  assert.equal(successfulAfterThrow, 0)
+  await h.raf.frame(200)
+  assert.equal(successfulAfterThrow, 1, 'later frames still draw')
+  assert.equal(h.raf.pending(), 1)
+  h.SH.drawScene = original
+  h.scene.stop()
+})
+
+test('sample failure after live success keeps sample identity and never reports live staleness', async () => {
+  const h = createPanelHarness({ recordOps: true })
+  await h.advance(1000)
+  const live = makeSnapshot({
+    projects: [project(0, '实时项目', { workers: [worker('r1', '实时 worker', 'working')] })]
+  })
+  await h.respond(0, live)
+  assert.match(h.elements['updated-at'].textContent, /更新于/)
+
+  h.elements['sample-btn'].click()
+  assert.equal(h.requests.length, 2)
+  h.ctx.ops.length = 0
+  await h.fail(1, '示例源读取失败')
+  assert.equal(h.api.getState().mode, 'sample')
+  assert.equal(h.api.getState().stale, false)
+  assert.equal(h.elements['source-badge'].textContent.includes('实时读取失败'), false)
+  assert.equal(h.elements['source-badge'].textContent.includes('过期'), false)
+  assert.match(h.elements['source-badge'].textContent, /示例数据/)
+  assert.equal(h.elements['source-badge'].dataset.tone, 'sample')
+  assert.match(summaryText(h), /示例数据/)
+  assert.equal(opsHaveText(h.ctx.ops, '实时数据读取失败'), false)
+  assert.equal(opsHaveText(h.ctx.ops, '示例数据读取失败'), true)
+  assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
+  assert.match(h.elements['sample-notice'].textContent, /示例数据/)
+  assert.equal(h.elements['stale-notice'].classList.contains('hidden'), true)
+  assert.equal(h.elements['error-notice'].classList.contains('hidden'), false)
+  assert.match(h.elements['error-notice'].textContent, /示例源读取失败/)
+  assert.equal(h.elements['error-notice'].textContent.includes('实时读取失败'), false)
+  assert.match(h.elements['updated-at'].textContent, /示例数据/)
+  assert.equal(h.elements['updated-at'].textContent.includes('上次实时成功'), false)
+
+  h.api.refresh()
+  assert.equal(h.requests.length, 3)
+  await h.respond(
+    2,
+    makeSnapshot({
+      source: 'error',
+      mode: 'sample',
+      error: '示例源错误快照',
+      notes: ['读取失败：示例源错误快照'],
+      generalManager: null,
+      projects: []
+    })
+  )
+  assert.match(h.elements['source-badge'].textContent, /示例数据/)
+  assert.equal(h.elements['source-badge'].textContent.includes('过期'), false)
+  assert.equal(h.elements['sample-notice'].classList.contains('hidden'), false)
+  assert.equal(h.elements['stale-notice'].classList.contains('hidden'), true)
+  assert.match(h.elements['error-notice'].textContent, /示例源错误快照/)
 })

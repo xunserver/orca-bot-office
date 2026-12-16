@@ -1,5 +1,5 @@
 {
-  "root": "/home/xun/orca/workspaces/orca-bot-office/perf-panel",
+  "root": ".",
   "rounds": 21,
   "summaries": [
     {
