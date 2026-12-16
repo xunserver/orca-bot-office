@@ -11,19 +11,26 @@ const handle = createOfficeSnapshotHandler({ collect: async options => {
   const calls = []
   const cpu = process.cpuUsage()
   const start = clock()
-  const snapshot = await collectSnapshot({ ...options, cli, run: async (args, opts) => {
-    const offset = args[0] === '--environment' ? 2 : 0
-    const row = [args[offset], args[offset+1], clock()-start]
-    calls.push(row)
-    try {
-      const data = await runOrcaJson(args, {cli, ...opts})
-      row.push(clock()-start, Object.values(data).find(Array.isArray)?.length ?? null)
-      return data
-    } catch (e) {
-      row.push(clock()-start, -1)
-      throw e
+  const snapshot = await collectSnapshot({
+    ...options,
+    ...(process.env.ORCA_COLLECT_CONCURRENCY
+      ? { concurrency: Number(process.env.ORCA_COLLECT_CONCURRENCY) }
+      : {}),
+    cli,
+    run: async (args, opts) => {
+      const offset = args[0] === '--environment' ? 2 : 0
+      const row = [args[offset], args[offset+1], clock()-start]
+      calls.push(row)
+      try {
+        const data = await runOrcaJson(args, {cli, ...opts})
+        row.push(clock()-start, Object.values(data).find(Array.isArray)?.length ?? null)
+        return data
+      } catch (e) {
+        row.push(clock()-start, -1)
+        throw e
+      }
     }
-  }})
+  })
   const ms = clock()-start
   const used = process.cpuUsage(cpu)
   emit({ms, cpu:(used.user+used.system)/1000, rss:process.memoryUsage().rss/2**20,
