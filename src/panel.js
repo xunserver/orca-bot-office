@@ -566,13 +566,30 @@
     }, delay)
   }
 
+  function resumePolling() {
+    if (!state.auto || state.mode !== 'auto') return
+    if (state.activeRequest && !state.activeRequest.done) return
+    if (state.pollDueAt === null) {
+      requestSnapshot()
+      return
+    }
+    if (Date.now() < state.pollDueAt) return
+    clearPollTimer()
+    requestSnapshot()
+  }
+
   function handleVisibilityChange() {
+    const doc = typeof document === 'undefined' ? null : document
+    if (doc && doc.visibilityState === 'hidden') return
+    resumePolling()
+  }
+
+  function handlePageShow(event) {
+    if (!event || event.persisted !== true) return
     const doc = typeof document === 'undefined' ? null : document
     if (doc && doc.visibilityState === 'hidden') return
     if (!state.auto || state.mode !== 'auto') return
     if (state.activeRequest && !state.activeRequest.done) return
-    if (state.pollDueAt === null) return
-    if (Date.now() < state.pollDueAt) return
     clearPollTimer()
     requestSnapshot()
   }
@@ -830,6 +847,7 @@
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', handlePageHide)
       window.addEventListener('beforeunload', handlePageHide)
+      window.addEventListener('pageshow', handlePageShow)
     }
     renderChrome()
     requestSnapshot()
