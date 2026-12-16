@@ -1,0 +1,129 @@
+{
+  "root": "/home/xun/orca/workspaces/orca-bot-office/perf-panel",
+  "rounds": 21,
+  "summaries": [
+    {
+      "label": "p2-candidate",
+      "mode": "auto",
+      "rounds": 21,
+      "browserRows": 1,
+      "liveRows": 1,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 21,
+        "p50": 1998.4,
+        "p95": 2179,
+        "max": 4262.5
+      },
+      "firstOpenMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "navigationMs": {
+        "n": 1,
+        "p50": 2144.1,
+        "p95": 2144.1,
+        "max": 2144.1
+      },
+      "drawMs": {
+        "n": 1230,
+        "p50": 1,
+        "p95": 1.4,
+        "max": 14.3
+      },
+      "frameDeltaMs": {
+        "n": 1229,
+        "p50": 100,
+        "p95": 100.2,
+        "max": 103.3
+      },
+      "requestIntervalMs": {
+        "n": 20,
+        "p50": 5974,
+        "p95": 6147.2,
+        "max": 8243.2
+      },
+      "resources": {
+        "snapshotMs": {
+          "n": 21,
+          "p50": 1969.73,
+          "p95": 2143.08,
+          "max": 4233.98
+        },
+        "cpuMs": {
+          "n": 21,
+          "p50": 49.68,
+          "p95": 96.23,
+          "max": 107.28
+        },
+        "rssMiB": {
+          "n": 21,
+          "p50": 165.77,
+          "p95": 185.75,
+          "max": 186.2
+        },
+        "calls": {
+          "n": 21,
+          "p50": 17,
+          "p95": 17,
+          "max": 17
+        }
+      },
+      "file": "docs/perf/p2-candidate-auto.jsonl"
+    },
+    {
+      "label": "p2-candidate",
+      "mode": "open",
+      "rounds": 21,
+      "browserRows": 21,
+      "liveRows": 21,
+      "resourceRows": 21,
+      "sources": {
+        "live": 21
+      },
+      "m2Ms": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "firstOpenMs": {
+        "n": 21,
+        "p50": 2005.2,
+        "p95": 2042,
+        "max": 2070.3
+      },
+      "navigationMs": {
+        "n": 21,
+        "p50": 2062.9,
+        "p95": 2099.2,
+        "max": 2129.7
+      },
+      "drawMs": {
+        "n": 42,
+        "p50": 1.7,
+        "p95": 13.1,
+        "max": 16
+      },
+      "frameDeltaMs": {
+        "n": 21,
+        "p50": 16.8,
+        "p95": 19.1,
+        "max": 20.9
+      },
+      "requestIntervalMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "resources": null,
+      "file": "docs/perf/p2-candidate-open.jsonl"
+    }
+  ]
+}

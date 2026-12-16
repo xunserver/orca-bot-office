@@ -75,7 +75,38 @@ function createClock() {
     setInterval: setIntervalFake,
     clearTimeout: clear,
     clearInterval: clear,
-    advance
+    advance,
+    skip(ms) {
+      now += Math.max(0, Number(ms) || 0)
+    }
+  }
+}
+
+function createRafController() {
+  let nextId = 1
+  let now = 0
+  const callbacks = new Map()
+  return {
+    now: () => now,
+    pending: () => callbacks.size,
+    request(callback) {
+      const id = nextId++
+      callbacks.set(id, callback)
+      return id
+    },
+    cancel(id) {
+      callbacks.delete(id)
+    },
+    async frame(step = 1000 / 60) {
+      now += step
+      const batch = [...callbacks.entries()]
+      callbacks.clear()
+      for (const [, callback] of batch) callback(now)
+      await flushMicrotasks()
+    },
+    async frames(count, step) {
+      for (let i = 0; i < count; i += 1) await this.frame(step)
+    }
   }
 }
 
@@ -134,9 +165,447 @@ function createContext(recordOps) {
     restore() {},
     beginPath() {},
     rect() {},
-    clip() {}
+    clip() {},
+    drawImage() {}
   }
   return ctx
+}
+
+function parseTestColor(value) {
+  const text = String(value || '').trim()
+  if (text[0] === '#') {
+    let hex = text.slice(1)
+    if (hex.length === 3) hex = hex.split('').map((ch) => ch + ch).join('')
+    const n = parseInt(hex.slice(0, 6), 16)
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1]
+  }
+  const match = /^rgba?\(([^)]+)\)$/.exec(text)
+  if (match) {
+    const parts = match[1].split(',').map((part) => Number(part.trim()))
+    return [parts[0] / 255, parts[1] / 255, parts[2] / 255, parts.length > 3 ? parts[3] : 1]
+  }
+  return [1, 1, 1, 1]
+}
+
+function textWidthForTest(text, px) {
+  let width = 0
+  for (const char of String(text)) {
+    width += /[⺀-鿿＀-￯]/.test(char) ? px : px * 0.6
+  }
+  return width
+}
+
+function createPixelCanvas(initialWidth, initialHeight) {
+  let width = Math.max(0, Math.floor(Number(initialWidth) || 0))
+  let height = Math.max(0, Math.floor(Number(initialHeight) || 0))
+  let pixels = new Uint8ClampedArray(width * height * 4)
+  const colorCache = new Map()
+  let fillStyle = '#000000'
+  let font = '10px sans-serif'
+  let globalAlpha = 1
+  let textAlign = 'left'
+  let textBaseline = 'alphabetic'
+  let clip = null
+  let path = null
+  let stack = []
+
+  function resetState() {
+    fillStyle = '#000000'
+    font = '10px sans-serif'
+    globalAlpha = 1
+    textAlign = 'left'
+    textBaseline = 'alphabetic'
+    clip = null
+    path = null
+    stack = []
+  }
+
+  function colorOf(value) {
+    const key = String(value)
+    let parsed = colorCache.get(key)
+    if (!parsed) {
+      parsed = parseTestColor(key)
+      colorCache.set(key, parsed)
+    }
+    return parsed
+  }
+
+  function boundsRect(x, y, w, h) {
+    let x0 = Math.max(0, Math.floor(Math.min(x, x + w)))
+    let y0 = Math.max(0, Math.floor(Math.min(y, y + h)))
+    let x1 = Math.min(width, Math.ceil(Math.max(x, x + w)))
+    let y1 = Math.min(height, Math.ceil(Math.max(y, y + h)))
+    if (clip) {
+      x0 = Math.max(x0, clip.x0)
+      y0 = Math.max(y0, clip.y0)
+      x1 = Math.min(x1, clip.x1)
+      y1 = Math.min(y1, clip.y1)
+    }
+    return { x0, y0, x1, y1 }
+  }
+
+  function fillBox(x, y, w, h, color, alpha) {
+    const { x0, y0, x1, y1 } = boundsRect(x, y, w, h)
+    if (x1 <= x0 || y1 <= y0) return
+    const [r, g, b, baseA] = colorOf(color)
+    const sa = baseA * alpha
+    if (sa <= 0) return
+    const alpha255 = sa >= 1 ? 1 : Math.round(sa * 255) / 255
+    for (let py = y0; py < y1; py += 1) {
+      let index = (py * width + x0) * 4
+      for (let px = x0; px < x1; px += 1) {
+        if (sa >= 0.999) {
+          pixels[index] = Math.round(r * 255)
+          pixels[index + 1] = Math.round(g * 255)
+          pixels[index + 2] = Math.round(b * 255)
+          pixels[index + 3] = 255
+        } else {
+          const da = pixels[index + 3] / 255
+          const outA = alpha255 + da * (1 - alpha255)
+          if (outA > 0) {
+            const inv = da * (1 - alpha255)
+            pixels[index] = Math.round(((r * alpha255 + (pixels[index] / 255) * inv) / outA) * 255)
+            pixels[index + 1] = Math.round(
+              ((g * alpha255 + (pixels[index + 1] / 255) * inv) / outA) * 255
+            )
+            pixels[index + 2] = Math.round(
+              ((b * alpha255 + (pixels[index + 2] / 255) * inv) / outA) * 255
+            )
+            pixels[index + 3] = Math.round(outA * 255)
+          }
+        }
+        index += 4
+      }
+    }
+  }
+
+  function clearBox(x, y, w, h) {
+    const { x0, y0, x1, y1 } = boundsRect(x, y, w, h)
+    for (let py = y0; py < y1; py += 1) {
+      const start = (py * width + x0) * 4
+      const end = (py * width + x1) * 4
+      pixels.fill(0, start, end)
+    }
+  }
+
+  const ctx = {
+    get fillStyle() {
+      return fillStyle
+    },
+    set fillStyle(value) {
+      fillStyle = value
+    },
+    get font() {
+      return font
+    },
+    set font(value) {
+      font = value
+    },
+    get globalAlpha() {
+      return globalAlpha
+    },
+    set globalAlpha(value) {
+      globalAlpha = Number(value)
+    },
+    get textAlign() {
+      return textAlign
+    },
+    set textAlign(value) {
+      textAlign = value
+    },
+    get textBaseline() {
+      return textBaseline
+    },
+    set textBaseline(value) {
+      textBaseline = value
+    },
+    save() {
+      stack.push({
+        fillStyle,
+        font,
+        globalAlpha,
+        textAlign,
+        textBaseline,
+        clip: clip ? { ...clip } : null
+      })
+    },
+    restore() {
+      const state = stack.pop()
+      if (!state) return
+      fillStyle = state.fillStyle
+      font = state.font
+      globalAlpha = state.globalAlpha
+      textAlign = state.textAlign
+      textBaseline = state.textBaseline
+      clip = state.clip
+    },
+    beginPath() {
+      path = null
+    },
+    rect(x, y, w, h) {
+      path = { x, y, w, h }
+    },
+    clip() {
+      if (!path) return
+      const next = {
+        x0: Math.max(0, Math.floor(Math.min(path.x, path.x + path.w))),
+        y0: Math.max(0, Math.floor(Math.min(path.y, path.y + path.h))),
+        x1: Math.min(width, Math.ceil(Math.max(path.x, path.x + path.w))),
+        y1: Math.min(height, Math.ceil(Math.max(path.y, path.y + path.h)))
+      }
+      if (clip) {
+        next.x0 = Math.max(next.x0, clip.x0)
+        next.y0 = Math.max(next.y0, clip.y0)
+        next.x1 = Math.min(next.x1, clip.x1)
+        next.y1 = Math.min(next.y1, clip.y1)
+      }
+      clip = next
+    },
+    fillRect(x, y, w, h) {
+      fillBox(x, y, w, h, fillStyle, globalAlpha)
+    },
+    clearRect(x, y, w, h) {
+      clearBox(x, y, w, h)
+    },
+    fillText(text, x, y) {
+      const match = /(\d+(?:\.\d+)?)px/.exec(font)
+      const px = match ? Number(match[1]) : 10
+      const width = textWidthForTest(text, px)
+      let left = x
+      if (textAlign === 'center') left = x - width / 2
+      else if (textAlign === 'right' || textAlign === 'end') left = x - width
+      let top = y - px
+      if (textBaseline === 'middle') top = y - px / 2
+      else if (textBaseline === 'top' || textBaseline === 'hanging') top = y
+      fillBox(Math.round(left), Math.round(top), Math.max(1, Math.round(width)), Math.max(1, Math.round(px)), fillStyle, globalAlpha)
+    },
+    measureText(text) {
+      const match = /(\d+(?:\.\d+)?)px/.exec(font)
+      const px = match ? Number(match[1]) : 10
+      return { width: textWidthForTest(text, px) }
+    },
+    drawImage(source, dx, dy) {
+      const src = source && source.pixels
+      if (!src) return
+      const sw = source.width
+      const sh = source.height
+      const ox = Math.round(dx)
+      const oy = Math.round(dy)
+      const { x0, y0, x1, y1 } = boundsRect(ox, oy, sw, sh)
+      const alpha = globalAlpha
+      for (let py = y0; py < y1; py += 1) {
+        const sy = py - oy
+        let srcIndex = (sy * sw + (x0 - ox)) * 4
+        let dstIndex = (py * width + x0) * 4
+        for (let px = x0; px < x1; px += 1) {
+          const a = src[srcIndex + 3]
+          if (a) {
+            const sa = (a / 255) * alpha
+            if (sa >= 0.999) {
+              pixels[dstIndex] = src[srcIndex]
+              pixels[dstIndex + 1] = src[srcIndex + 1]
+              pixels[dstIndex + 2] = src[srcIndex + 2]
+              pixels[dstIndex + 3] = 255
+            } else if (sa > 0) {
+              const da = pixels[dstIndex + 3] / 255
+              const outA = sa + da * (1 - sa)
+              if (outA > 0) {
+                const inv = da * (1 - sa)
+                const sr = src[srcIndex] / 255
+                const sg = src[srcIndex + 1] / 255
+                const sb = src[srcIndex + 2] / 255
+                pixels[dstIndex] = Math.round(((sr * sa + (pixels[dstIndex] / 255) * inv) / outA) * 255)
+                pixels[dstIndex + 1] = Math.round(
+                  ((sg * sa + (pixels[dstIndex + 1] / 255) * inv) / outA) * 255
+                )
+                pixels[dstIndex + 2] = Math.round(
+                  ((sb * sa + (pixels[dstIndex + 2] / 255) * inv) / outA) * 255
+                )
+                pixels[dstIndex + 3] = Math.round(outA * 255)
+              }
+            }
+          }
+          srcIndex += 4
+          dstIndex += 4
+        }
+      }
+    }
+  }
+
+  const canvas = {
+    get width() {
+      return width
+    },
+    set width(value) {
+      const next = Math.max(0, Math.floor(Number(value) || 0))
+      if (next === width) return
+      width = next
+      pixels = new Uint8ClampedArray(width * height * 4)
+      resetState()
+    },
+    get height() {
+      return height
+    },
+    set height(value) {
+      const next = Math.max(0, Math.floor(Number(value) || 0))
+      if (next === height) return
+      height = next
+      pixels = new Uint8ClampedArray(width * height * 4)
+      resetState()
+    },
+    get pixels() {
+      return pixels
+    },
+    getContext() {
+      return ctx
+    }
+  }
+  return canvas
+}
+
+function createRecordingCanvas(initialWidth, initialHeight) {
+  let width = Math.max(0, Math.floor(Number(initialWidth) || 0))
+  let height = Math.max(0, Math.floor(Number(initialHeight) || 0))
+  const ctx = createContext(false)
+  return {
+    get width() {
+      return width
+    },
+    set width(value) {
+      width = Math.max(0, Math.floor(Number(value) || 0))
+    },
+    get height() {
+      return height
+    },
+    set height(value) {
+      height = Math.max(0, Math.floor(Number(value) || 0))
+    },
+    getContext() {
+      return ctx
+    }
+  }
+}
+
+function buffersEqual(a, b) {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function pixelDiffSummary(a, b, width) {
+  let diffChannels = 0
+  let diffPixels = 0
+  let maxDiff = 0
+  const samples = []
+  for (let i = 0; i < a.length; i += 4) {
+    let differs = false
+    for (let c = 0; c < 4; c += 1) {
+      const delta = Math.abs(a[i + c] - b[i + c])
+      if (!delta) continue
+      differs = true
+      diffChannels += 1
+      if (delta > maxDiff) maxDiff = delta
+      if (samples.length < 6) {
+        const pixelIndex = i / 4
+        samples.push({
+          x: pixelIndex % width,
+          y: Math.floor(pixelIndex / width),
+          channel: c,
+          a: a[i + c],
+          b: b[i + c]
+        })
+      }
+    }
+    if (differs) diffPixels += 1
+  }
+  return { diffChannels, diffPixels, maxDiff, samples }
+}
+
+function createSceneHarness(options = {}) {
+  const clock = createClock()
+  const raf = options.raf ? createRafController() : null
+  const sandbox = {}
+  sandbox.window = sandbox
+  sandbox.console = console
+  sandbox.performance = { now: () => clock.now() }
+  sandbox.Date = createFakeDate(clock)
+  sandbox.setTimeout = clock.setTimeout
+  sandbox.clearTimeout = clock.clearTimeout
+  sandbox.setInterval = clock.setInterval
+  sandbox.clearInterval = clock.clearInterval
+  sandbox.devicePixelRatio = options.dpr || 1
+  const windowListeners = {}
+  sandbox.addEventListener = (type, handler) => {
+    if (!windowListeners[type]) windowListeners[type] = []
+    windowListeners[type].push(handler)
+  }
+  sandbox.removeEventListener = (type, handler) => {
+    windowListeners[type] = (windowListeners[type] || []).filter((item) => item !== handler)
+  }
+  const docListeners = {}
+  const doc = {
+    visibilityState: options.hidden ? 'hidden' : 'visible',
+    hidden: Boolean(options.hidden),
+    addEventListener(type, handler) {
+      if (!docListeners[type]) docListeners[type] = []
+      docListeners[type].push(handler)
+    },
+    removeEventListener(type, handler) {
+      docListeners[type] = (docListeners[type] || []).filter((item) => item !== handler)
+    },
+    dispatch(type) {
+      for (const handler of [...(docListeners[type] || [])]) handler({ type })
+    }
+  }
+  sandbox.document = doc
+  if (raf) {
+    sandbox.requestAnimationFrame = raf.request
+    sandbox.cancelAnimationFrame = raf.cancel
+  }
+  const factory = options.pixel
+    ? (w, h) => createPixelCanvas(w, h)
+    : (w, h) => createRecordingCanvas(w, h)
+  if (options.offscreen !== false) {
+    sandbox.OffscreenCanvas = function OffscreenCanvas(width, height) {
+      return factory(width, height)
+    }
+  }
+  vm.createContext(sandbox)
+  for (const file of [...SCENE_FILES, 'scene.js']) {
+    vm.runInContext(fs.readFileSync(path.join(SRC_DIR, file), 'utf8'), sandbox, { filename: file })
+  }
+  const canvas = factory(0, 0)
+  canvas.style = {}
+  const cssWidth = options.width || 600
+  canvas.parentElement = { clientWidth: cssWidth }
+  canvas.getBoundingClientRect = () => ({
+    width: cssWidth,
+    height: 300,
+    top: 0,
+    left: 0,
+    right: cssWidth,
+    bottom: 300
+  })
+  const scene = sandbox.BotOfficeScene.create(canvas, options.sceneOptions || {})
+  return {
+    sandbox,
+    SH: sandbox.BotOffice,
+    scene,
+    canvas,
+    clock,
+    doc,
+    raf,
+    setVisibility(hidden) {
+      doc.visibilityState = hidden ? 'hidden' : 'visible'
+      doc.hidden = Boolean(hidden)
+      doc.dispatch('visibilitychange')
+    },
+    dispatchWindow(type) {
+      for (const handler of [...(windowListeners[type] || [])]) handler({ type })
+    }
+  }
 }
 
 function createSceneWorld() {
@@ -273,9 +742,22 @@ function createDom(recordOps) {
   stage.parentElement = elements['stage-wrap']
   const ctx = createContext(recordOps)
   canvas.getContext = () => ctx
+  const docListeners = {}
   const document = {
     documentElement: { dataset: { theme: 'dark' } },
     body: createFakeElement('body'),
+    visibilityState: 'visible',
+    hidden: false,
+    addEventListener(type, handler) {
+      if (!docListeners[type]) docListeners[type] = []
+      docListeners[type].push(handler)
+    },
+    removeEventListener(type, handler) {
+      docListeners[type] = (docListeners[type] || []).filter((item) => item !== handler)
+    },
+    dispatch(type) {
+      for (const handler of [...(docListeners[type] || [])]) handler({ type })
+    },
     getElementById(id) {
       return elements[id] || null
     },
@@ -335,6 +817,11 @@ function createPanelHarness(options = {}) {
   sandbox.devicePixelRatio = 1
   sandbox.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   sandbox.orca = mock.orca
+  const raf = options.raf ? createRafController() : null
+  if (raf) {
+    sandbox.requestAnimationFrame = raf.request
+    sandbox.cancelAnimationFrame = raf.cancel
+  }
   vm.createContext(sandbox)
   for (const file of PANEL_FILES) {
     vm.runInContext(fs.readFileSync(path.join(SRC_DIR, file), 'utf8'), sandbox, { filename: file })
@@ -353,7 +840,14 @@ function createPanelHarness(options = {}) {
     requests: mock.requests,
     api,
     scene: api.getScene(),
+    raf,
+    setVisibility(hidden) {
+      dom.document.visibilityState = hidden ? 'hidden' : 'visible'
+      dom.document.hidden = Boolean(hidden)
+      dom.document.dispatch('visibilitychange')
+    },
     advance: (ms) => clock.advance(ms),
+    skip: (ms) => clock.skip(ms),
     flush: flushMicrotasks,
     async respond(index, snapshot) {
       const req = mock.requests[index]
@@ -1513,4 +2007,403 @@ test('scene draw handles null and malformed snapshots and animates multiple work
     assert.ok(positionsA.length > 0, `worker sprite color ${color} should be drawn`)
     assert.notEqual(positionsA.join(';'), positionsB.join(';'), 'worker sprite should move between frames')
   }
+})
+
+test('polling enforces 4s boundaries, manual refresh resets schedule and pause/resume works', async () => {
+  const h = createPanelHarness()
+  const gap = h.api.constants.AUTO_POLL_GAP_MS
+  const first = makeSnapshot({ projects: [project(0, '边界项目')] })
+  await h.respond(0, first)
+  assert.equal(h.requests.length, 1)
+  await h.advance(1500)
+  h.api.refresh()
+  assert.equal(h.requests.length, 2)
+  await h.respond(1, makeSnapshot({ projects: [project(0, '刷新后项目')] }))
+  await h.advance(gap - 1)
+  assert.equal(h.requests.length, 2)
+  await h.advance(1)
+  assert.equal(h.requests.length, 3, 'manual refresh restarts the 4s gap from completion')
+  h.elements['auto-btn'].click()
+  assert.equal(h.api.getState().auto, false)
+  await h.respond(2, first)
+  assert.equal(h.requests.length, 3)
+  await h.advance(gap * 3)
+  assert.equal(h.requests.length, 3, 'paused auto must not poll')
+  h.elements['auto-btn'].click()
+  assert.equal(h.api.getState().auto, true)
+  assert.equal(h.requests.length, 4, 'resuming auto requests immediately')
+  await h.respond(3, first)
+  await h.advance(gap - 1)
+  assert.equal(h.requests.length, 4)
+  await h.advance(1)
+  assert.equal(h.requests.length, 5)
+})
+
+test('background visibility keeps polling and overdue resume catches up once', async () => {
+  const h = createPanelHarness()
+  const gap = h.api.constants.AUTO_POLL_GAP_MS
+  await h.respond(0, makeSnapshot({ projects: [project(0, '后台项目')] }))
+  await h.advance(1000)
+  h.setVisibility(true)
+  await h.advance(gap - 1000)
+  assert.equal(h.requests.length, 2, 'background stop-drawing must not extend polling')
+  await h.respond(
+    1,
+    makeSnapshot({ projects: [project(0, '后台项目', { workers: [worker('bg', '后台 worker', 'working')] })] })
+  )
+  h.skip(gap + 500)
+  assert.equal(h.requests.length, 2)
+  h.setVisibility(true)
+  assert.equal(h.requests.length, 2, 'hidden visibilitychange must not request')
+  h.setVisibility(false)
+  assert.equal(h.requests.length, 3, 'overdue poll should catch up immediately on visible')
+  h.setVisibility(true)
+  h.setVisibility(false)
+  assert.equal(h.requests.length, 3, 'active request must not be duplicated by visibility')
+  await h.advance(1000)
+  assert.equal(h.requests.length, 3, 'old poll timer must be cleared after catch-up')
+  await h.respond(2, makeSnapshot({ projects: [project(0, '恢复可见项目')] }))
+  h.elements['auto-btn'].click()
+  await h.advance(gap + 100)
+  assert.equal(h.requests.length, 3)
+  h.skip(gap + 1000)
+  h.setVisibility(true)
+  h.setVisibility(false)
+  assert.equal(h.requests.length, 3, 'auto off must not catch up on resume')
+})
+
+test('summary replaces DOM only when content changes while chrome regions update independently', async () => {
+  const h = createPanelHarness()
+  const initialChip = h.elements.summary.children[0]
+  h.api.refresh()
+  assert.equal(h.elements.summary.children[0], initialChip, 'loading summary node is reused')
+  const live = makeSnapshot({
+    projects: [project(0, '缓存项目', { workers: [worker('c1', '缓存 worker', 'working')] })]
+  })
+  await h.respond(1, live)
+  const chips = [...h.elements.summary.children]
+  assert.match(summaryText(h), /worker1/)
+  const updatedBefore = h.elements['updated-at'].textContent
+  await h.advance(3000)
+  h.api.refresh()
+  assert.equal(h.elements['refresh-btn'].textContent, '刷新中…')
+  assert.equal(h.elements['loading-note'].classList.contains('hidden'), false)
+  assert.deepEqual(h.elements.summary.children, chips, 'loading refresh keeps identical summary content intact')
+  assert.equal(h.elements['updated-at'].textContent, updatedBefore)
+  const sameContent = makeSnapshot({
+    projects: [project(1, '只改名称不计入摘要', { workers: [worker('c2', '缓存 worker', 'working')] })]
+  })
+  await h.respond(2, sameContent)
+  assert.deepEqual(h.elements.summary.children, chips, 'same summary content must not rebuild chips')
+  assert.notEqual(h.elements['updated-at'].textContent, updatedBefore, 'success time updates independently')
+  assert.equal(h.elements['refresh-btn'].textContent, '刷新')
+  h.api.refresh()
+  await h.fail(3, '读取又失败了')
+  assert.deepEqual(h.elements.summary.children, chips, 'stale failure keeps summary content')
+  assert.equal(h.elements['source-badge'].dataset.tone, 'error')
+  assert.match(h.elements['source-badge'].textContent, /过期/)
+  assert.match(h.elements['error-notice'].textContent, /读取又失败了/)
+  assert.match(h.elements['updated-at'].textContent, /上次实时成功/)
+  h.api.refresh()
+  await h.respond(
+    4,
+    makeSnapshot({
+      projects: [
+        project(0, '缓存项目', {
+          workers: [worker('c1', '缓存 worker', 'working'), worker('c2', '新增 worker', 'waiting')]
+        })
+      ]
+    })
+  )
+  assert.notDeepEqual(h.elements.summary.children, chips, 'changed summary content rebuilds chips')
+  assert.match(summaryText(h), /worker2/)
+  assert.equal(h.elements['error-notice'].classList.contains('hidden'), true)
+  assert.equal(h.elements['stale-notice'].classList.contains('hidden'), true)
+})
+
+test('cached scene layers match direct pixels at fixed animation times and preserve animation', () => {
+  const snapshot = makeSnapshot({
+    projects: [
+      project(0, '像素项目', {
+        workers: [
+          worker('pa', '开发 A', 'working'),
+          worker('pb', '评审 B', 'waiting'),
+          worker('pc', '空闲 C', 'idle')
+        ]
+      }),
+      project(1, '第二项目', {
+        managerState: 'blocked',
+        workers: [worker('pd', '开发 D', 'blocked')]
+      })
+    ],
+    helpers: [worker('ph', '专项 worker', 'unknown')],
+    extras: [person('助理', 'idle')]
+  })
+  const cached = createSceneHarness({ pixel: true, width: 520 })
+  const direct = createSceneHarness({ pixel: true, width: 520, offscreen: false })
+  cached.clock.skip(250)
+  direct.clock.skip(250)
+  cached.scene.setSnapshot(snapshot)
+  direct.scene.setSnapshot(snapshot)
+  const initialStats = cached.scene.getRenderStats()
+  assert.equal(initialStats.layers, 7)
+  assert.ok(initialStats.bytes > 0)
+  assert.ok(initialStats.bytes <= cached.SH.RENDER_CACHE_BUDGET_BYTES)
+  const totalPixels = cached.canvas.width * cached.canvas.height
+  const firstDiff = pixelDiffSummary(cached.canvas.pixels, direct.canvas.pixels, cached.canvas.width)
+  assert.ok(
+    firstDiff.maxDiff <= 1 && firstDiff.diffPixels <= Math.max(4, Math.floor(totalPixels * 0.001)),
+    `first cached frame equals direct: ${JSON.stringify(firstDiff)}`
+  )
+  const frameA = cached.canvas.pixels.slice()
+  cached.clock.skip(400)
+  direct.clock.skip(400)
+  cached.scene.render()
+  direct.scene.render()
+  const secondDiff = pixelDiffSummary(cached.canvas.pixels, direct.canvas.pixels, cached.canvas.width)
+  assert.ok(
+    secondDiff.maxDiff <= 1 && secondDiff.diffPixels <= Math.max(4, Math.floor(totalPixels * 0.001)),
+    `second cached frame equals direct: ${JSON.stringify(secondDiff)}`
+  )
+  assert.equal(buffersEqual(frameA, cached.canvas.pixels), false, 'animation frames must still differ')
+  const afterStats = cached.scene.getRenderStats()
+  assert.ok(afterStats.hits >= 7, 'unchanged static layers are reused')
+  assert.ok(afterStats.measure.hits > 0, 'text measurements are cached')
+  assert.equal(direct.scene.getRenderStats().layers, 0, 'direct fallback does not allocate layer pixels')
+})
+
+test('scene cache invalidates per room for visible changes and all layers for theme, DPR, font and layout', () => {
+  const h = createSceneHarness({ width: 600 })
+  const snap = makeSnapshot({
+    projects: [0, 1, 2].map((index) =>
+      project(index, `项目${index}`, { workers: [worker(`v-${index}`, '开发 worker', 'working')] })
+    )
+  })
+  h.scene.setSnapshot(snap)
+  let stats = h.scene.getRenderStats()
+  assert.equal(stats.layers, 9)
+  assert.equal(stats.builds, 9)
+  assert.ok(stats.bytes > 0 && stats.bytes <= stats.budgetBytes)
+  h.scene.render()
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.hits, 9)
+  assert.equal(stats.builds, 9)
+
+  const hitsBeforeState = stats.hits
+  const buildsBeforeState = stats.builds
+  h.scene.setSnapshot(
+    makeSnapshot({
+      projects: [
+        project(0, '项目0', { workers: [worker('v-0', '开发 worker', 'working')] }),
+        project(1, '项目1', {
+          managerState: 'waiting',
+          workers: [worker('v-1', '开发 worker', 'waiting')]
+        }),
+        project(2, '项目2', { workers: [worker('v-2', '开发 worker', 'working')] })
+      ]
+    })
+  )
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.builds, buildsBeforeState + 2, 'only the changed room rebuilds bg+fg')
+  assert.equal(stats.hits - hitsBeforeState, 7, 'unchanged rooms and chrome reuse cached layers')
+
+  const hitsBeforeOverflow = stats.hits
+  const buildsBeforeOverflow = stats.builds
+  const overflowProjects = [
+    project(0, '项目0', {
+      workers: [worker('v-0', '开发 worker', 'working')],
+      counts: { working: 1, blocked: 0, waiting: 0, idle: 0, done: 0, unknown: 0, total: 5 },
+      totalWorkers: 5
+    }),
+    project(1, '项目1', {
+      managerState: 'waiting',
+      workers: [worker('v-1', '开发 worker', 'waiting')]
+    }),
+    project(2, '项目2', { workers: [worker('v-2', '开发 worker', 'working')] })
+  ]
+  h.scene.setSnapshot(makeSnapshot({ projects: overflowProjects }))
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.builds, buildsBeforeOverflow + 2, 'overflow count invalidates its room')
+  assert.equal(stats.hits - hitsBeforeOverflow, 7)
+
+  const hitsBeforeMember = stats.hits
+  const buildsBeforeMember = stats.builds
+  h.scene.setSnapshot(
+    makeSnapshot({
+      projects: [
+        overflowProjects[0],
+        overflowProjects[1],
+        project(2, '项目2', {
+          workers: [
+            worker('v-2', '开发 worker', 'working'),
+            worker('v-3', '新增 worker', 'working')
+          ]
+        })
+      ]
+    })
+  )
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.builds, buildsBeforeMember + 2, 'member change invalidates its room')
+  assert.equal(stats.hits - hitsBeforeMember, 7)
+
+  const buildsBeforeTheme = stats.builds
+  h.scene.setTheme('light')
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.builds, buildsBeforeTheme + 9, 'theme change invalidates all layers')
+  assert.equal(stats.layers, 9)
+
+  const buildsBeforeDpr = stats.builds
+  h.sandbox.devicePixelRatio = 2
+  h.scene.resize()
+  h.scene.render()
+  stats = h.scene.getRenderStats()
+  assert.equal(h.canvas.width, 1200)
+  assert.equal(stats.builds, buildsBeforeDpr + 9, 'DPR change invalidates all layers')
+  assert.ok(stats.bytes <= stats.budgetBytes)
+
+  const buildsBeforeFont = stats.builds
+  h.scene.invalidateFonts()
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.fontEpoch, 1)
+  assert.equal(stats.builds, buildsBeforeFont + 9, 'font invalidation rebuilds layers')
+  assert.ok(stats.measure.misses > 0, 'font invalidation clears measurement cache')
+
+  const buildsBeforeLayout = stats.builds
+  const fourProjects = [0, 1, 2, 3].map((index) =>
+    project(index, `项目${index}`, { workers: [worker(`v-${index}`, '开发 worker', 'working')] })
+  )
+  h.scene.setSnapshot(makeSnapshot({ projects: fourProjects }))
+  stats = h.scene.getRenderStats()
+  assert.equal(stats.layers, 11)
+  assert.ok(stats.builds >= buildsBeforeLayout + 11, 'layout change invalidates affected layers')
+  assert.ok(stats.bytes <= stats.budgetBytes)
+})
+
+test('scene keeps 10Hz rAF drawing, merges same-frame redraws, stops hidden and resumes immediately', async () => {
+  const h = createSceneHarness({ width: 520, raf: true })
+  const snap = makeSnapshot({
+    projects: [project(0, '帧率项目', { workers: [worker('f1', '动画 worker', 'working')] })]
+  })
+  h.scene.setSnapshot(snap)
+  const initialDraws = h.scene.getRenderStats().draws
+  assert.equal(initialDraws, 1)
+  h.scene.start()
+  assert.equal(h.raf.pending(), 1)
+  await h.raf.frame()
+  assert.equal(h.scene.getRenderStats().draws, initialDraws + 1, 'first frame draws immediately')
+  const initialStatsCached = h.scene.getRenderStats()
+  const deltas = []
+  for (let i = 0; i < 59; i += 1) {
+    const before = h.scene.getRenderStats().draws
+    await h.raf.frame()
+    deltas.push(h.scene.getRenderStats().draws - before)
+  }
+  assert.equal(Math.max(...deltas), 1, 'at most one draw per frame')
+  const framesInSecond = h.scene.getRenderStats().draws - initialDraws
+  assert.ok(framesInSecond >= 9 && framesInSecond <= 12, `expected ~10Hz, got ${framesInSecond}`)
+  const steadyStats = h.scene.getRenderStats()
+  assert.equal(steadyStats.bytes, initialStatsCached.bytes, 'continuous frames keep static cache memory stable')
+  assert.equal(steadyStats.layers, initialStatsCached.layers)
+
+  const beforeMerge = h.scene.getRenderStats().draws
+  h.scene.setSnapshot(snap)
+  h.scene.setTheme('light')
+  h.scene.setTheme('dark')
+  h.scene.render()
+  assert.equal(h.raf.pending(), 1, 'same-frame redraw requests coalesce')
+  await h.raf.frame()
+  assert.equal(h.scene.getRenderStats().draws, beforeMerge + 1, 'coalesced frame draws once')
+
+  h.setVisibility(true)
+  assert.equal(h.raf.pending(), 0, 'hidden cancels pending rAF')
+  const hiddenDraws = h.scene.getRenderStats().draws
+  await h.raf.frames(30)
+  assert.equal(h.scene.getRenderStats().draws, hiddenDraws, 'hidden stops drawing')
+  h.scene.setSnapshot(
+    makeSnapshot({
+      projects: [project(0, '隐藏更新项目', { workers: [worker('f2', '新 worker', 'idle')] })]
+    })
+  )
+  assert.equal(h.scene.getRenderStats().draws, hiddenDraws, 'hidden snapshot updates do not draw')
+  h.setVisibility(false)
+  assert.equal(h.raf.pending(), 1)
+  await h.raf.frame(1)
+  assert.equal(h.scene.getRenderStats().draws, hiddenDraws + 1, 'visible resumes with immediate redraw')
+  assert.equal(h.scene.getLayout().rooms[0].projectName, '隐藏更新项目')
+  h.scene.stop()
+})
+
+test('scene no-rAF fallback keeps interval drawing while respecting visibility', async () => {
+  const h = createSceneHarness({ width: 520, raf: false })
+  const snap = makeSnapshot({
+    projects: [project(0, '回退帧项目', { workers: [worker('n1', 'worker', 'working')] })]
+  })
+  h.scene.setSnapshot(snap)
+  assert.equal(h.scene.getRenderStats().draws, 1)
+  h.scene.start()
+  const startDraws = h.scene.getRenderStats().draws
+  assert.equal(startDraws, 2, 'start draws synchronously without rAF')
+  await h.clock.advance(300)
+  const afterInterval = h.scene.getRenderStats().draws
+  assert.ok(afterInterval - startDraws >= 3 && afterInterval - startDraws <= 4)
+  h.setVisibility(true)
+  await h.clock.advance(500)
+  const hiddenDraws = h.scene.getRenderStats().draws
+  assert.equal(hiddenDraws, afterInterval, 'hidden stops fallback drawing')
+  h.setVisibility(false)
+  assert.equal(h.scene.getRenderStats().draws, hiddenDraws + 1, 'visible draws immediately')
+  h.scene.stop()
+})
+
+test('layer cache stays within 16 MiB, falls back over budget and releases on unload', () => {
+  const h = createSceneHarness({ width: 900 })
+  assert.equal(h.SH.RENDER_CACHE_BUDGET_BYTES, 16 * 1024 * 1024)
+  const projects = [0, 1, 2, 3, 4].map((index) =>
+    project(index, `内存项目${index}`, { workers: [worker(`m-${index}`, '内存 worker', 'working')] })
+  )
+  const snap = makeSnapshot({ projects })
+  h.scene.setSnapshot(snap)
+  let stats = h.scene.getRenderStats()
+  assert.ok(stats.bytes > 0)
+  assert.ok(stats.bytes <= 16 * 1024 * 1024)
+  assert.equal(stats.budgetBytes, 16 * 1024 * 1024)
+
+  const wide = createSceneHarness({ width: 1400 })
+  wide.scene.setSnapshot(snap)
+  const wideStats = wide.scene.getRenderStats()
+  assert.ok(wideStats.bytes > 0 && wideStats.bytes <= 16 * 1024 * 1024)
+  assert.ok(wideStats.layers >= 1)
+
+  const smallSnap = makeSnapshot({
+    projects: [project(0, '回退项目', { workers: [worker('t1', 'worker', 'working')] })]
+  })
+  const direct = createSceneHarness({ pixel: true, width: 400, offscreen: false })
+  direct.scene.setSnapshot(smallSnap)
+  const tiny = createSceneHarness({ pixel: true, width: 400, sceneOptions: { maxCacheBytes: 1024 } })
+  tiny.scene.setSnapshot(smallSnap)
+  const tinyStats = tiny.scene.getRenderStats()
+  assert.equal(tinyStats.bytes, 0)
+  assert.equal(tinyStats.layers, 0)
+  assert.ok(tinyStats.overBudget > 0)
+  assert.ok(tinyStats.fallbacks > 0)
+  assert.equal(buffersEqual(tiny.canvas.pixels, direct.canvas.pixels), true, 'over-budget fallback matches direct')
+
+  const partial = createSceneHarness({ pixel: true, width: 400, sceneOptions: { maxCacheBytes: 40000 } })
+  partial.scene.setSnapshot(smallSnap)
+  const partialStats = partial.scene.getRenderStats()
+  assert.ok(partialStats.bytes > 0 && partialStats.bytes <= 40000)
+  assert.ok(partialStats.overBudget > 0)
+  assert.equal(buffersEqual(partial.canvas.pixels, direct.canvas.pixels), true, 'partial cache matches direct')
+
+  const h2 = createSceneHarness({ width: 900 })
+  h2.scene.start()
+  h2.scene.setSnapshot(snap)
+  assert.ok(h2.scene.getRenderStats().bytes > 0)
+  h2.dispatchWindow('pagehide')
+  assert.equal(h2.scene.getRenderStats().bytes, 0)
+  assert.equal(h2.scene.getRenderStats().layers, 0)
+  h2.scene.setSnapshot(snap)
+  assert.ok(h2.scene.getRenderStats().bytes > 0)
+  h2.scene.stop()
+  assert.equal(h2.scene.getRenderStats().bytes, 0)
 })
